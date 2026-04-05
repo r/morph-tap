@@ -1,0 +1,241 @@
+"""Promptfoo YAML generation."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import yaml
+
+# Common English / boilerplate tokens to avoid as "identifier" anchors.
+_COMMON_IDENTIFIER_SKIP: frozenset[str] = frozenset(
+    {
+        "that",
+        "this",
+        "these",
+        "those",
+        "with",
+        "from",
+        "have",
+        "been",
+        "were",
+        "will",
+        "would",
+        "could",
+        "should",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "your",
+        "they",
+        "them",
+        "their",
+        "there",
+        "here",
+        "then",
+        "than",
+        "into",
+        "over",
+        "also",
+        "only",
+        "just",
+        "like",
+        "some",
+        "such",
+        "very",
+        "make",
+        "does",
+        "done",
+        "each",
+        "both",
+        "many",
+        "most",
+        "other",
+        "another",
+        "between",
+        "through",
+        "during",
+        "before",
+        "after",
+        "above",
+        "below",
+        "under",
+        "again",
+        "once",
+        "function",
+        "return",
+        "class",
+        "import",
+        "export",
+        "public",
+        "static",
+        "final",
+        "void",
+        "true",
+        "false",
+        "null",
+        "undefined",
+        "string",
+        "number",
+        "object",
+        "array",
+        "const",
+        "let",
+        "var",
+        "self",
+        "python",
+        "javascript",
+        "typescript",
+    }
+)
+
+_MAX_ASSERTIONS = 4
+_MIN_IDENTIFIER_LEN = 4
+_MAX_IDENTIFIER_ASSERTIONS = 3
+_LENGTH_THRESHOLD_ORIGINAL = 500
+_LENGTH_ASSERTION_MIN_OUTPUT = 200
+
+_SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+_CAMEL = re.compile(r"\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b")
+_PASCAL = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][a-zA-Z0-9]*)+\b")
+
+
+class _PromptfooDumper(yaml.SafeDumper):
+    """YAML dumper that uses literal block style for multiline strings."""
+
+
+def _represent_str_for_promptfoo(dumper: yaml.SafeDumper, data: str) -> Any:
+    if "\n" in data:
+        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data)
+
+
+_PromptfooDumper.add_representer(str, _represent_str_for_promptfoo)
+
+
+def _collect_identifiers(text: str, max_count: int) -> list[str]:
+    """Return distinct identifier-like tokens in first-occurrence order (weak heuristic)."""
+    spans: list[tuple[int, int, str]] = []
+    for pat in (_SNAKE, _CAMEL, _PASCAL):
+        for m in pat.finditer(text):
+            spans.append((m.start(), m.end(), m.group(0)))
+    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+
+    out: list[str] = []
+    seen_lower: set[str] = set()
+    last_end = -1
+    for start, end, word in spans:
+        if start < last_end:
+            continue
+        if len(word) < _MIN_IDENTIFIER_LEN:
+            continue
+        lw = word.lower()
+        if lw in _COMMON_IDENTIFIER_SKIP:
+            continue
+        if lw in seen_lower:
+            continue
+        seen_lower.add(lw)
+        out.append(word)
+        last_end = end
+        if len(out) >= max_count:
+            break
+    return out
+
+
+def generate_assertions(response_text: str) -> list[dict[str, str]]:
+    """Build weak promptfoo assertions from an original assistant response (heuristic)."""
+    if not isinstance(response_text, str):
+        return []
+    text = response_text.strip()
+    if not text:
+        return []
+
+    assertions: list[dict[str, str]] = []
+    has_fence = "```" in text
+    wants_length = len(text) > _LENGTH_THRESHOLD_ORIGINAL
+
+    reserved = (1 if has_fence else 0) + (1 if wants_length else 0)
+    id_slots = min(_MAX_IDENTIFIER_ASSERTIONS, max(0, _MAX_ASSERTIONS - reserved))
+    identifiers = _collect_identifiers(text, id_slots)
+
+    if has_fence:
+        assertions.append({"type": "contains", "value": "```"})
+    for ident in identifiers:
+        assertions.append({"type": "contains", "value": ident})
+    if wants_length:
+        assertions.append(
+            {
+                "type": "javascript",
+                "value": f"output.length > {_LENGTH_ASSERTION_MIN_OUTPUT}",
+            }
+        )
+
+    return assertions[:_MAX_ASSERTIONS]
+
+
+def parse_provider(value: str) -> dict[str, Any]:
+    """Parse ``NAME=BASE_URL`` into a promptfoo provider dict."""
+    raw = value.strip()
+    if "=" not in raw:
+        raise ValueError(
+            f"Invalid provider {value!r}: expected NAME=BASE_URL (e.g. qwen3.5=http://127.0.0.1:8080/v1)."
+        )
+    name, _, rest = raw.partition("=")
+    name = name.strip()
+    url = rest.strip()
+    if not name:
+        raise ValueError(
+            f"Invalid provider {value!r}: provider name before '=' is empty."
+        )
+    if not url:
+        raise ValueError(
+            f"Invalid provider {value!r}: base URL after '=' is empty."
+        )
+    return {
+        "id": f"openai:chat:{name}",
+        "config": {
+            "baseURL": url,
+            "apiKey": "sk-local",
+        },
+    }
+
+
+def generate_promptfoo_config(pairs: list[dict], providers: list[dict]) -> str:
+    """Build a minimal promptfoo YAML document (prompts + tests; optional weak assertions)."""
+    tests: list[dict[str, Any]] = []
+    for pair in pairs:
+        entry: dict[str, Any] = {
+            "vars": {"prompt": pair["prompt"]},
+            "metadata": {
+                "source_trace": pair["trace_hash"],
+                "original_timestamp": pair["timestamp"],
+            },
+        }
+        raw_response = pair.get("response", "")
+        asserts = generate_assertions(raw_response) if isinstance(raw_response, str) else []
+        if asserts:
+            entry["assert"] = asserts
+        tests.append(entry)
+
+    doc: dict[str, Any] = {
+        "description": "Morph trace evaluation",
+        "providers": providers,
+        "prompts": ["{{prompt}}"],
+        "tests": tests,
+    }
+
+    text = yaml.dump(
+        doc,
+        Dumper=_PromptfooDumper,
+        default_flow_style=False,
+        sort_keys=False,
+        allow_unicode=True,
+        width=4096,
+    )
+    header = (
+        "# NOTE: Assertions are heuristic and derived from original responses.\n"
+        "# They are intended to catch obvious failures, not enforce exact correctness.\n"
+    )
+    return header + text.rstrip() + "\n"

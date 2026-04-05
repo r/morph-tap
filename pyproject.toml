@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tap"
+version = "0.1.0"
+description = "Turn Morph traces into promptfoo evaluation suites from your real workflow."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "click",
+    "PyYAML>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+tap = "tap.cli:cli"
+
+[tool.setuptools]
+packages = ["tap"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
