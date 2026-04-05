@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-05T01:23:49.471391Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "let's commit to both git and to morph"
+      }
+    },
+    {
+      "id": "evt_stop",
+      "seq": 1,
+      "ts": "2026-04-05T01:24:49Z",
+      "kind": "response",
+      "payload": {
+        "text": "(task completed; response not captured by hook)"
+      }
+    }
+  ]
+}

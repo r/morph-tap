@@ -1,7 +1,1 @@
-{
-  "metrics": {
-    "tests_passed": 103,
-    "tests_total": 103,
-    "pass_rate": 1.0
-  }
-}
+{"metrics": {"tests_passed": 103, "tests_total": 103, "pass_rate": 1.0}}

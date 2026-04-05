@@ -5,13 +5,24 @@
 ## Prerequisites
 
 - Python 3.11+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended) or another Python environment manager
 - [morph](https://github.com/morph-vcs/morph) CLI installed and on your `PATH`
 - [promptfoo](https://www.promptfoo.dev/docs/installation/) installed
 
 ## Installation
 
+From the repository root:
+
 ```bash
-pip install -e .
+uv sync
+```
+
+This creates `.venv`, installs **tap** in editable mode, and pulls dev dependencies (e.g. pytest). Use `uv run tap …` or activate `.venv` and run `tap` on your `PATH`.
+
+To install without dev dependencies:
+
+```bash
+uv sync --no-dev
 ```
 
 ## Quick start

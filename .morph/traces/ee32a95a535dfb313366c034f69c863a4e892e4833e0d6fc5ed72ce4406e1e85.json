@@ -1,0 +1,1 @@
+{"events":[{"id":"evt_prompt_0","kind":"prompt","payload":{"text":"let's commit to both git and to morph"},"seq":0,"ts":"2026-04-05T01:23:49.471391Z"},{"id":"evt_stop","kind":"response","payload":{"text":"(task completed; response not captured by hook)"},"seq":1,"ts":"2026-04-05T01:24:49Z"}],"type":"trace"}
