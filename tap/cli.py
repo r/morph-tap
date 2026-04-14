@@ -7,7 +7,7 @@ from typing import Any
 
 import click
 
-from tap.morph import ensure_morph_on_path
+from tap.morph import ensure_morph_on_path, set_morph_workspace
 from tap.morph_collect import collect_morph_traces_and_pairs
 from tap.prompt_filter import filter_pairs, parse_skip_patterns
 from tap.prompt_normalize import deduplicate_pairs
@@ -47,8 +47,18 @@ def _parse_since_until(
 
 
 @click.group()
-def cli() -> None:
+@click.option(
+    "--workspace",
+    default=None,
+    type=click.Path(
+        exists=True, file_okay=False, dir_okay=True, path_type=str
+    ),
+    metavar="PATH",
+    help="Use this Morph workspace path for all `morph` commands.",
+)
+def cli(workspace: str | None) -> None:
     """tap — read Morph runs/traces for downstream eval tooling."""
+    set_morph_workspace(workspace)
 
 
 @cli.command("extract")

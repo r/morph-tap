@@ -11,6 +11,7 @@ from click.testing import CliRunner
 
 from tap import extract_pairs, generate_promptfoo_config, parse_provider
 from tap.cli import cli
+from tap.morph_collect import MorphCollectOutcome
 from tap.prompt_filter import (
     filter_pairs,
     parse_skip_patterns,
@@ -236,6 +237,47 @@ def test_extract_help_includes_debug_flag() -> None:
     assert "--until" in result.output
     assert "--min-length" in result.output
     assert "--skip-patterns" in result.output
+
+
+def test_tap_help_includes_workspace_option() -> None:
+    result = CliRunner().invoke(cli, ["--help"])
+    assert result.exit_code == 0
+    assert "--workspace" in result.output
+
+
+def test_summary_accepts_workspace_option(tmp_path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    outcome = MorphCollectOutcome(
+        run_hashes=[],
+        runs_with_trace=0,
+        traces_loaded=0,
+        traces_after_date_filter=0,
+        skipped_runs=0,
+        skipped_traces=0,
+        trace_timestamps_utc=[],
+        pairs_before_filter=[],
+    )
+    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
+        "tap.cli.collect_morph_traces_and_pairs",
+        return_value=outcome,
+    ):
+        result = CliRunner().invoke(
+            cli,
+            ["--workspace", str(workspace), "summary"],
+        )
+    assert result.exit_code == 0
+    assert "No runs found" in result.output
+
+
+def test_workspace_option_rejects_missing_dir(tmp_path) -> None:
+    missing = tmp_path / "does-not-exist"
+    result = CliRunner().invoke(
+        cli,
+        ["--workspace", str(missing), "summary"],
+    )
+    assert result.exit_code != 0
+    assert "Invalid value for '--workspace'" in result.output
 
 
 def test_parse_time_input_iso_date() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from typing import Any
@@ -27,10 +28,17 @@ def configure_tap_logging(*, debug: bool) -> None:
         tap_logger.propagate = False
 
 
-def run_command(cmd: list[str]) -> str | None:
+def run_command(
+    cmd: list[str], *, env: dict[str, str] | None = None
+) -> str | None:
     """Run a command; return stdout on success, or None on failure (stderr printed)."""
+    run_env = None
+    if env is not None:
+        run_env = os.environ.copy()
+        run_env.update(env)
+
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
     except FileNotFoundError:
         logger.warning(
             "event=morph_command_failed reason=executable_not_found cmd=%s",

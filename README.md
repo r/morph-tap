@@ -40,6 +40,12 @@ tap extract \
 promptfoo eval
 ```
 
+If you need to read a different Morph workspace than your current directory, use:
+
+```bash
+tap --workspace /path/to/project summary --since 7d
+```
+
 ## Example output
 
 Generated YAML looks like:
