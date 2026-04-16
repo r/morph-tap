@@ -1,0 +1,32 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-05T02:23:21.256720Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "let's switch everything to uv "
+      }
+    },
+    {
+      "id": "evt_prompt_1",
+      "seq": 1,
+      "ts": "2026-04-05T02:25:57.100515Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commit to git and morph"
+      }
+    },
+    {
+      "id": "evt_stop",
+      "seq": 2,
+      "ts": "2026-04-05T02:26:31Z",
+      "kind": "response",
+      "payload": {
+        "text": "(task completed; response not captured by hook)"
+      }
+    }
+  ]
+}

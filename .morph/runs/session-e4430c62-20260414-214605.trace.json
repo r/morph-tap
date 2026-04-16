@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-14T21:44:24.560802Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "i want a first clas \n\nap --workspace /path/... flag that wires this explicitly."
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-14T21:46:05Z",
+      "kind": "response",
+      "payload": {
+        "text": "Implemented this end-to-end.\n\n- Added a first-class global `--workspace PATH` option to `tap` in `tap/cli.py`.\n- The option is validated as an existing directory and applies to all commands (`summary`, `extract`, etc.).\n- Wired workspace selection into Morph subprocess calls via `tap/morph.py` by setting `MORPH_WORKSPACE` for every Morph command invocation.\n- Extended `run_command` in `tap/utils.py` to accept optional environment overrides so command-level env wiring is explicit and testable.\n- Added tests in `test_morph.py` to verify env propagation behavior and in `test_tap.py` to verify CLI help/acceptance/validation of `--workspace`.\n- Updated docs in `README.md` with an explicit usage example.\n\nUse it like:\n- `tap --workspace /path/to/project summary --since 7d`\n- `tap --workspace /path/to/project extract ...`\n\nValidation run:\n- `uv run pytest test_morph.py test_tap.py -q` \u2192 50 passed\n- `uv run tap --help` shows `--workspace PATH`"
+      }
+    }
+  ]
+}

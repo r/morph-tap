@@ -130,7 +130,9 @@ def test_empty_trace() -> None:
     assert extract_pairs({}, "e") == []
 
 
-def test_multiple_prompts_each_next_response() -> None:
+def test_back_to_back_prompts_only_last_gets_responses() -> None:
+    """When two prompts appear with no response between them, the first has no
+    response and is skipped.  The second prompt collects all trailing responses."""
     trace = {
         "events": [
             {"seq": 0, "kind": "prompt", "ts": "a", "payload": {"text": "one"}},
@@ -140,10 +142,131 @@ def test_multiple_prompts_each_next_response() -> None:
         ],
     }
     out = extract_pairs(trace, "m")
-    assert [(p["prompt"], p["response"]) for p in out] == [
-        ("one", "for one"),
-        ("two", "for two"),
-    ]
+    assert len(out) == 1
+    assert out[0]["prompt"] == "two"
+    assert out[0]["response"] == "for one\n\nfor two"
+
+
+def test_user_assistant_kinds() -> None:
+    """Traces with kind=user / kind=assistant are extracted the same as prompt/response."""
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Fix the bug"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Done, here's the fix"}},
+        ],
+    }
+    out = extract_pairs(trace, "ua")
+    assert len(out) == 1
+    assert out[0]["prompt"] == "Fix the bug"
+    assert out[0]["response"] == "Done, here's the fix"
+
+
+def test_multi_assistant_concatenated() -> None:
+    """Multiple assistant events after a user event are concatenated."""
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Refactor auth"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Part one"}},
+            {"seq": 2, "kind": "assistant", "payload": {"text": "Part two"}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "Part three"}},
+        ],
+    }
+    out = extract_pairs(trace, "mc")
+    assert len(out) == 1
+    assert out[0]["prompt"] == "Refactor auth"
+    assert out[0]["response"] == "Part one\n\nPart two\n\nPart three"
+
+
+def test_multi_assistant_with_interleaved_tool_calls() -> None:
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Add tests"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Reading files"}},
+            {"seq": 2, "kind": "tool_call", "payload": {"name": "read"}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "Here are the tests"}},
+        ],
+    }
+    out = extract_pairs(trace, "it")
+    assert len(out) == 1
+    assert out[0]["response"] == "Reading files\n\nHere are the tests"
+
+
+def test_multi_turn_user_assistant() -> None:
+    """Multiple user/assistant turns in one trace."""
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "First task"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Done first"}},
+            {"seq": 2, "kind": "assistant", "payload": {"text": "Also this"}},
+            {"seq": 3, "kind": "user", "ts": "t1", "payload": {"text": "Second task"}},
+            {"seq": 4, "kind": "assistant", "payload": {"text": "Done second"}},
+        ],
+    }
+    out = extract_pairs(trace, "mt")
+    assert len(out) == 2
+    assert out[0]["prompt"] == "First task"
+    assert out[0]["response"] == "Done first\n\nAlso this"
+    assert out[1]["prompt"] == "Second task"
+    assert out[1]["response"] == "Done second"
+
+
+def test_mixed_prompt_and_user_kinds() -> None:
+    """Old prompt/response and new user/assistant can coexist in a trace."""
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "prompt", "ts": "t0", "payload": {"text": "Old style"}},
+            {"seq": 1, "kind": "response", "payload": {"text": "Old response"}},
+            {"seq": 2, "kind": "user", "ts": "t1", "payload": {"text": "New style"}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "New response"}},
+        ],
+    }
+    out = extract_pairs(trace, "mix")
+    assert len(out) == 2
+    assert out[0]["prompt"] == "Old style"
+    assert out[1]["prompt"] == "New style"
+
+
+def test_continue_prompt_skipped() -> None:
+    """Boilerplate continuation prompts are dropped."""
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Do the work"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Part 1"}},
+            {"seq": 2, "kind": "user", "ts": "t1", "payload": {"text": "continue"}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "Part 2"}},
+            {"seq": 4, "kind": "user", "ts": "t2", "payload": {"text": "Continue if you have next steps"}},
+            {"seq": 5, "kind": "assistant", "payload": {"text": "Part 3"}},
+        ],
+    }
+    out = extract_pairs(trace, "cont")
+    assert len(out) == 1
+    assert out[0]["prompt"] == "Do the work"
+    assert out[0]["response"] == "Part 1"
+
+
+def test_continue_prompt_variants_skipped() -> None:
+    for text in ["continue", "Continue.", "go ahead", "keep going", "proceed", "PROCEED"]:
+        trace = {
+            "events": [
+                {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": text}},
+                {"seq": 1, "kind": "assistant", "payload": {"text": "response"}},
+            ],
+        }
+        assert extract_pairs(trace, "cv") == [], f"Should skip: {text!r}"
+
+
+def test_empty_assistant_parts_excluded_from_concat() -> None:
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Work"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Real content"}},
+            {"seq": 2, "kind": "assistant", "payload": {"text": ""}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "More content"}},
+        ],
+    }
+    out = extract_pairs(trace, "ec")
+    assert len(out) == 1
+    assert out[0]["response"] == "Real content\n\nMore content"
 
 
 def test_multiline_preserved() -> None:
