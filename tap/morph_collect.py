@@ -37,6 +37,7 @@ def collect_morph_traces_and_pairs(
     include_file_context: bool = False,
     include_edits: bool = False,
     max_context_files: int = 5,
+    replay_mode: str = "oneshot",
 ) -> MorphCollectOutcome | None:
     """
     List runs, load traces, apply trace-level date filtering, extract pairs.
@@ -180,6 +181,7 @@ def collect_morph_traces_and_pairs(
             include_file_context=include_file_context,
             include_edits=include_edits,
             max_context_files=max_context_files,
+            replay_mode=replay_mode,
         )
         all_pairs.extend(trace_pairs)
         logger.info(

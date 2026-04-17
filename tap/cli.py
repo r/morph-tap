@@ -208,6 +208,18 @@ def cli(workspace: str | None) -> None:
     is_flag=True,
     help="Instruct models to produce unified diff output and evaluate patch quality (implies --include-file-context).",
 )
+@click.option(
+    "--replay-mode",
+    type=click.Choice(["oneshot", "agentic"], case_sensitive=False),
+    default="oneshot",
+    show_default=True,
+    help=(
+        "Prompt construction mode. "
+        "'oneshot' extracts the user prompt only (default). "
+        "'agentic' reconstructs richer session context including file reads, "
+        "tool outputs, prior assistant reasoning, and errors."
+    ),
+)
 def extract(
     provider_specs: tuple[str, ...],
     ollama_models: tuple[str, ...],
@@ -229,6 +241,7 @@ def extract(
     include_edits: bool,
     max_context_files: int,
     require_diff_output: bool,
+    replay_mode: str,
 ) -> None:
     """List runs, fetch traces, extract pairs, and write a promptfoo config YAML."""
     configure_tap_logging(debug=debug)
@@ -301,6 +314,7 @@ def extract(
         include_file_context=include_file_context,
         include_edits=include_edits,
         max_context_files=max_context_files,
+        replay_mode=replay_mode,
     )
     if outcome is None:
         logger.warning("event=extract_abort reason=run_list_failed")
@@ -406,6 +420,7 @@ def extract(
         judge_provider=judge_provider_dict,
         diff_aware=include_file_context,
         patch_mode=require_diff_output,
+        replay_mode=replay_mode,
     )
     try:
         write_output(output_path, yaml_text)

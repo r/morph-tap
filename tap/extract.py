@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from tap.file_context import extract_file_context
+from tap.replay import extract_agentic_context
 
 _USER_KINDS = frozenset({"prompt", "user"})
 _ASSISTANT_KINDS = frozenset({"response", "assistant"})
@@ -50,6 +51,7 @@ def extract_pairs(
     include_file_context: bool = False,
     include_edits: bool = False,
     max_context_files: int = 5,
+    replay_mode: str = "oneshot",
 ) -> list[dict]:
     """Extract prompt/response pairs from a Morph trace.
 
@@ -62,6 +64,10 @@ def extract_pairs(
     attached as ``file_context`` on each returned dict.  If no such events
     exist in the trace, ``file_context`` is omitted and must be populated
     later via :func:`~tap.file_context.enrich_pairs_with_file_context`.
+
+    When *replay_mode* is ``"agentic"``, each pair also receives an
+    ``agentic_context`` dict containing file reads, tool outputs, prior
+    assistant reasoning, and errors from the surrounding session.
     """
     events = trace_json.get("events")
     if not isinstance(events, list):
@@ -70,7 +76,7 @@ def extract_pairs(
     ordered = sorted(enumerate(events), key=lambda ie: _event_sort_key(ie[0], ie[1]))
     sorted_events = [ev for _, ev in ordered]
 
-    turns: list[tuple[str, str, str, list[dict]]] = []
+    turns: list[tuple[str, str, str, list[dict], dict]] = []
     user_indices: list[int] = []
 
     for i, ev in enumerate(sorted_events):
@@ -113,10 +119,19 @@ def extract_pairs(
                 max_files=max_context_files,
             )
 
-        turns.append((prompt_text, "\n\n".join(response_parts), ts_str, file_ctx))
+        agentic_ctx: dict = {}
+        if replay_mode == "agentic":
+            prev_ui = user_indices[pos - 1] if pos > 0 else None
+            agentic_ctx = extract_agentic_context(
+                sorted_events,
+                ui,
+                prev_ui,
+            )
+
+        turns.append((prompt_text, "\n\n".join(response_parts), ts_str, file_ctx, agentic_ctx))
 
     pairs: list[dict] = []
-    for prompt, response, ts, file_ctx in turns:
+    for prompt, response, ts, file_ctx, agentic_ctx in turns:
         pair: dict = {
             "prompt": prompt,
             "response": response,
@@ -125,5 +140,7 @@ def extract_pairs(
         }
         if file_ctx:
             pair["file_context"] = file_ctx
+        if agentic_ctx:
+            pair["agentic_context"] = agentic_ctx
         pairs.append(pair)
     return pairs

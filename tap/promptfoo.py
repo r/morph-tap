@@ -8,6 +8,7 @@ from typing import Any
 import yaml
 
 from tap.file_context import format_prompt_with_context
+from tap.replay import AGENTIC_PREFIX, format_agentic_prompt
 
 # Common English / boilerplate tokens to avoid as "identifier" anchors.
 _COMMON_IDENTIFIER_SKIP: frozenset[str] = frozenset(
@@ -420,6 +421,7 @@ def generate_promptfoo_config(
     judge_provider: dict[str, Any] | None = None,
     diff_aware: bool = False,
     patch_mode: bool = False,
+    replay_mode: str = "oneshot",
 ) -> str:
     """Build a promptfoo YAML document with configurable assertion strategy.
 
@@ -427,19 +429,35 @@ def generate_promptfoo_config(
     modifications to existing code (requires file context in pairs).
     When *patch_mode* is True the prompt instructs the model to produce a
     unified diff and the rubric evaluates patch quality.
+    When *replay_mode* is ``"agentic"``, prompts are enriched with session
+    context and the template uses the agentic prefix.
     """
+    is_agentic = replay_mode == "agentic"
+
     tests: list[dict[str, Any]] = []
     for pair in pairs:
         prompt_text = pair["prompt"]
-        file_ctx = pair.get("file_context")
-        has_context = bool(file_ctx)
-        if has_context:
-            prompt_text = format_prompt_with_context(prompt_text, file_ctx)
+
+        if is_agentic:
+            agentic_ctx = pair.get("agentic_context")
+            if agentic_ctx:
+                prompt_text = format_agentic_prompt(prompt_text, agentic_ctx)
+        else:
+            file_ctx = pair.get("file_context")
+            has_context = bool(file_ctx)
+            if has_context:
+                prompt_text = format_prompt_with_context(prompt_text, file_ctx)
+
+        has_context = bool(
+            pair.get("file_context") or pair.get("agentic_context")
+        )
+
         entry: dict[str, Any] = {
             "vars": {"prompt": prompt_text},
             "metadata": {
                 "source_trace": pair["trace_hash"],
                 "original_timestamp": pair["timestamp"],
+                "replay_mode": replay_mode,
             },
         }
         raw_response = pair.get("response", "")
@@ -459,7 +477,10 @@ def generate_promptfoo_config(
             entry["assert"] = asserts
         tests.append(entry)
 
-    prefix = SINGLE_SHOT_PREFIX
+    if is_agentic:
+        prefix = AGENTIC_PREFIX
+    else:
+        prefix = SINGLE_SHOT_PREFIX
     if patch_mode:
         prefix += DIFF_OUTPUT_INSTRUCTION
     prompt_template = prefix + "{{prompt}}"
@@ -489,4 +510,6 @@ def generate_promptfoo_config(
             "# NOTE: Assertions are heuristic and derived from original responses.\n"
             "# They are intended to catch obvious failures, not enforce exact correctness.\n"
         )
+    if is_agentic:
+        header += "# Replay mode: agentic — prompts include session context.\n"
     return header + text.rstrip() + "\n"
