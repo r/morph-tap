@@ -5,7 +5,12 @@ from __future__ import annotations
 import yaml
 
 from tap.promptfoo import (
+    DIFF_OUTPUT_INSTRUCTION,
     SINGLE_SHOT_PREFIX,
+    _DIFF_AWARE_RUBRIC,
+    _PATCH_MODE_RUBRIC,
+    _STANDALONE_RUBRIC,
+    _select_rubric,
     build_judge_provider,
     build_ollama_provider,
     generate_assertions,
@@ -325,3 +330,170 @@ def test_generate_promptfoo_config_without_judge_keeps_heuristic_assertions() ->
     )
     doc = yaml.safe_load(y)
     assert doc["tests"][0]["assert"][0] == {"type": "contains", "value": "```"}
+
+
+# ---- Diff-aware judging tests ----
+
+
+def test_select_rubric_standalone_by_default() -> None:
+    assert _select_rubric() == _STANDALONE_RUBRIC
+
+
+def test_select_rubric_diff_aware() -> None:
+    assert _select_rubric(diff_aware=True) == _DIFF_AWARE_RUBRIC
+
+
+def test_select_rubric_patch_mode_overrides_diff_aware() -> None:
+    assert _select_rubric(diff_aware=True, patch_mode=True) == _PATCH_MODE_RUBRIC
+    assert _select_rubric(patch_mode=True) == _PATCH_MODE_RUBRIC
+
+
+def test_diff_aware_rubric_evaluates_as_modification() -> None:
+    assert "modification" in _DIFF_AWARE_RUBRIC
+    assert "original" in _DIFF_AWARE_RUBRIC.lower()
+    assert "not on formatting or completeness" in _DIFF_AWARE_RUBRIC
+
+
+def test_patch_mode_rubric_mentions_unified_diff() -> None:
+    assert "unified diff" in _PATCH_MODE_RUBRIC
+    assert "patch" in _PATCH_MODE_RUBRIC.lower()
+
+
+def test_generate_open_ended_assertions_diff_aware_rubric() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    assertions = generate_open_ended_assertions(judge, diff_aware=True)
+    rubric = assertions[1]["value"]
+    assert rubric == _DIFF_AWARE_RUBRIC
+    assert "modification" in rubric
+
+
+def test_generate_open_ended_assertions_patch_mode_rubric() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    assertions = generate_open_ended_assertions(judge, patch_mode=True)
+    rubric = assertions[1]["value"]
+    assert rubric == _PATCH_MODE_RUBRIC
+    assert "unified diff" in rubric
+
+
+def _make_pair_with_context() -> dict:
+    return {
+        "prompt": "Fix the bug in utils.py",
+        "response": "old response",
+        "timestamp": "t",
+        "trace_hash": "h",
+        "file_context": [{"path": "utils.py", "content": "def foo(): pass"}],
+    }
+
+
+def _make_pair_without_context() -> dict:
+    return {
+        "prompt": "Fix the bug in utils.py",
+        "response": "old response",
+        "timestamp": "t",
+        "trace_hash": "h",
+    }
+
+
+def test_config_diff_aware_uses_diff_rubric_when_context_present() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_with_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+        diff_aware=True,
+    )
+    assert "modification" in y
+    assert "not on formatting or completeness" in y
+
+
+def test_config_diff_aware_falls_back_to_standalone_without_context() -> None:
+    """Pairs without file_context should get the standalone rubric even
+    when diff_aware=True globally."""
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_without_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+        diff_aware=True,
+    )
+    assert "usefulness and correctness, not perfection" in y
+    assert "modification" not in y
+
+
+def test_config_patch_mode_adds_diff_output_instruction() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_with_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+        patch_mode=True,
+    )
+    doc = yaml.safe_load(y)
+    template = doc["prompts"][0]
+    assert DIFF_OUTPUT_INSTRUCTION in template
+    assert "unified diff" in template
+
+
+def test_config_patch_mode_uses_patch_rubric_for_context_pairs() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_with_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+        patch_mode=True,
+    )
+    doc = yaml.safe_load(y)
+    rubric = doc["tests"][0]["assert"][1]["value"]
+    assert "unified diff" in rubric
+    assert "patch" in rubric.lower()
+
+
+def test_config_no_patch_instruction_without_flag() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_with_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+        diff_aware=True,
+    )
+    doc = yaml.safe_load(y)
+    template = doc["prompts"][0]
+    assert DIFF_OUTPUT_INSTRUCTION not in template
+
+
+def test_config_mixed_pairs_get_appropriate_rubrics() -> None:
+    """A pair with context gets diff-aware rubric; a pair without gets standalone."""
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_with_context(), _make_pair_without_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+        diff_aware=True,
+    )
+    doc = yaml.safe_load(y)
+    rubric_0 = doc["tests"][0]["assert"][1]["value"]
+    rubric_1 = doc["tests"][1]["assert"][1]["value"]
+    assert rubric_0 == _DIFF_AWARE_RUBRIC
+    assert rubric_1 == _STANDALONE_RUBRIC
+
+
+def test_config_prompt_includes_file_markers_when_context_present() -> None:
+    y = generate_promptfoo_config(
+        [_make_pair_with_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+    )
+    doc = yaml.safe_load(y)
+    prompt = doc["tests"][0]["vars"]["prompt"]
+    assert "--- utils.py ---" in prompt
+    assert "def foo(): pass" in prompt
+
+
+def test_backward_compat_no_diff_aware_no_patch_uses_standalone() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        [_make_pair_with_context()],
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+    )
+    assert "usefulness and correctness, not perfection" in y
+    assert "modification" not in y

@@ -305,30 +305,101 @@ def build_judge_provider(
     }
 
 
-def generate_open_ended_assertions(judge_provider: dict[str, Any]) -> list[dict[str, Any]]:
+_STANDALONE_RUBRIC = (
+    "Evaluate whether the response is a useful and reasonable answer to the coding task.\n\n"
+    "A strong answer:\n"
+    "- Addresses the requested change\n"
+    "- Is technically plausible\n"
+    "- Uses the provided context appropriately\n"
+    "- Provides meaningful implementation detail (code, structure, or steps)\n"
+    "- Would help a developer make real progress\n\n"
+    "Accept:\n"
+    "- Partial implementations\n"
+    "- Imperfect but reasonable solutions\n"
+    "- Minor inconsistencies or assumptions\n\n"
+    "Do NOT require:\n"
+    "- Perfect completeness\n"
+    "- Exact matching structure\n"
+    "- Fully runnable code\n\n"
+    "A weak answer:\n"
+    "- Is generic or vague\n"
+    "- Ignores the task\n"
+    "- Is clearly incorrect or irrelevant\n\n"
+    "Overall, judge based on usefulness and correctness, not perfection."
+)
+
+_DIFF_AWARE_RUBRIC = (
+    "The prompt includes original source files. Evaluate the response as a "
+    "modification to that existing code, not as a standalone answer.\n\n"
+    "A strong modification:\n"
+    "- Makes a correct change that addresses the task\n"
+    "- Is relevant to the files provided in the prompt\n"
+    "- Preserves surrounding structure where appropriate\n"
+    "- Would work in a real codebase\n\n"
+    "Accept:\n"
+    "- Full rewrites that are consistent and correct\n"
+    "- Partial edits that focus on the relevant section\n"
+    "- Restructuring if justified by the task\n"
+    "- Diffs, patches, or inline code — any format that communicates the change\n\n"
+    "Do NOT require:\n"
+    "- A specific output format (diff vs full file vs snippet)\n"
+    "- Perfect preservation of unrelated code\n"
+    "- Fully runnable code\n\n"
+    "Reject:\n"
+    "- Ignoring the original code entirely\n"
+    "- Unrelated implementations that don't build on the provided files\n"
+    "- Clearly incorrect logic\n\n"
+    "Overall, judge based on whether the modification is correct, relevant, "
+    "and useful — not on formatting or completeness."
+)
+
+_PATCH_MODE_RUBRIC = (
+    "The prompt includes original source files and the model was asked to "
+    "produce a unified diff. Evaluate the response as a patch.\n\n"
+    "A strong patch:\n"
+    "- Uses unified diff format (--- / +++ / @@ lines)\n"
+    "- Addresses the requested change correctly\n"
+    "- Would apply cleanly to the original file(s)\n"
+    "- Changes only what is necessary\n\n"
+    "Accept:\n"
+    "- Minor context-line mismatches\n"
+    "- Approximate line numbers\n"
+    "- Patches that cover part of the change if the covered part is correct\n\n"
+    "Do NOT require:\n"
+    "- Perfect line numbers\n"
+    "- Complete coverage of every implication of the change\n\n"
+    "Reject:\n"
+    "- Output that is not a diff at all\n"
+    "- Diffs that are clearly wrong or unrelated\n"
+    "- Ignoring the original code\n\n"
+    "Overall, judge based on whether the patch is correct and applicable, "
+    "not on cosmetic formatting."
+)
+
+DIFF_OUTPUT_INSTRUCTION = (
+    "Output your answer as a unified diff (patch) against the original files. "
+    "Use standard unified diff format with --- / +++ / @@ headers. "
+    "Do not include the full file — only the changed hunks.\n\n"
+)
+
+
+def _select_rubric(*, diff_aware: bool = False, patch_mode: bool = False) -> str:
+    """Return the appropriate rubric text for the evaluation mode."""
+    if patch_mode:
+        return _PATCH_MODE_RUBRIC
+    if diff_aware:
+        return _DIFF_AWARE_RUBRIC
+    return _STANDALONE_RUBRIC
+
+
+def generate_open_ended_assertions(
+    judge_provider: dict[str, Any],
+    *,
+    diff_aware: bool = False,
+    patch_mode: bool = False,
+) -> list[dict[str, Any]]:
     """Generate robust assertions for open-ended coding-task prompts."""
-    rubric = (
-        "Evaluate whether the response is a useful and reasonable answer to the coding task.\n\n"
-        "A strong answer:\n"
-        "- Addresses the requested change\n"
-        "- Is technically plausible\n"
-        "- Uses the provided context appropriately\n"
-        "- Provides meaningful implementation detail (code, structure, or steps)\n"
-        "- Would help a developer make real progress\n\n"
-        "Accept:\n"
-        "- Partial implementations\n"
-        "- Imperfect but reasonable solutions\n"
-        "- Minor inconsistencies or assumptions\n\n"
-        "Do NOT require:\n"
-        "- Perfect completeness\n"
-        "- Exact matching structure\n"
-        "- Fully runnable code\n\n"
-        "A weak answer:\n"
-        "- Is generic or vague\n"
-        "- Ignores the task\n"
-        "- Is clearly incorrect or irrelevant\n\n"
-        "Overall, judge based on usefulness and correctness, not perfection."
-    )
+    rubric = _select_rubric(diff_aware=diff_aware, patch_mode=patch_mode)
     return [
         {
             "type": "javascript",
@@ -347,13 +418,22 @@ def generate_promptfoo_config(
     providers: list[dict[str, Any] | str],
     *,
     judge_provider: dict[str, Any] | None = None,
+    diff_aware: bool = False,
+    patch_mode: bool = False,
 ) -> str:
-    """Build a promptfoo YAML document with configurable assertion strategy."""
+    """Build a promptfoo YAML document with configurable assertion strategy.
+
+    When *diff_aware* is True the judge rubric evaluates outputs as
+    modifications to existing code (requires file context in pairs).
+    When *patch_mode* is True the prompt instructs the model to produce a
+    unified diff and the rubric evaluates patch quality.
+    """
     tests: list[dict[str, Any]] = []
     for pair in pairs:
         prompt_text = pair["prompt"]
         file_ctx = pair.get("file_context")
-        if file_ctx:
+        has_context = bool(file_ctx)
+        if has_context:
             prompt_text = format_prompt_with_context(prompt_text, file_ctx)
         entry: dict[str, Any] = {
             "vars": {"prompt": prompt_text},
@@ -364,7 +444,13 @@ def generate_promptfoo_config(
         }
         raw_response = pair.get("response", "")
         if judge_provider is not None:
-            asserts = generate_open_ended_assertions(judge_provider)
+            per_pair_diff_aware = diff_aware and has_context
+            per_pair_patch = patch_mode and has_context
+            asserts = generate_open_ended_assertions(
+                judge_provider,
+                diff_aware=per_pair_diff_aware,
+                patch_mode=per_pair_patch,
+            )
         else:
             asserts = (
                 generate_assertions(raw_response) if isinstance(raw_response, str) else []
@@ -373,7 +459,10 @@ def generate_promptfoo_config(
             entry["assert"] = asserts
         tests.append(entry)
 
-    prompt_template = SINGLE_SHOT_PREFIX + "{{prompt}}"
+    prefix = SINGLE_SHOT_PREFIX
+    if patch_mode:
+        prefix += DIFF_OUTPUT_INSTRUCTION
+    prompt_template = prefix + "{{prompt}}"
 
     doc: dict[str, Any] = {
         "description": "Morph trace evaluation",

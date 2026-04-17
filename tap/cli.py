@@ -203,6 +203,11 @@ def cli(workspace: str | None) -> None:
     metavar="N",
     help="Maximum number of file contexts to attach per prompt (requires --include-file-context).",
 )
+@click.option(
+    "--require-diff-output",
+    is_flag=True,
+    help="Instruct models to produce unified diff output and evaluate patch quality (implies --include-file-context).",
+)
 def extract(
     provider_specs: tuple[str, ...],
     ollama_models: tuple[str, ...],
@@ -223,9 +228,13 @@ def extract(
     include_file_context: bool,
     include_edits: bool,
     max_context_files: int,
+    require_diff_output: bool,
 ) -> None:
     """List runs, fetch traces, extract pairs, and write a promptfoo config YAML."""
     configure_tap_logging(debug=debug)
+
+    if require_diff_output:
+        include_file_context = True
 
     if not preview:
         if not provider_specs and not ollama_models:
@@ -395,6 +404,8 @@ def extract(
         final_pairs,
         provider_dicts,
         judge_provider=judge_provider_dict,
+        diff_aware=include_file_context,
+        patch_mode=require_diff_output,
     )
     try:
         write_output(output_path, yaml_text)
