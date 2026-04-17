@@ -76,8 +76,12 @@ def cli(workspace: str | None) -> None:
     "provider_specs",
     multiple=True,
     default=(),
-    metavar="NAME=BASE_URL",
-    help="OpenAI-compatible provider name and base URL (repeatable). Example: qwen3.5=http://127.0.0.1:8080/v1. Not required with --preview.",
+    metavar="SPEC",
+    help=(
+        "Generation provider spec (repeatable). Preferred: ollama:qwen3-coder:30b, "
+        "openai:gpt-5.4, or with URL override ollama:qwen3-coder:30b=http://127.0.0.1:11434. "
+        "Legacy NAME=BASE_URL is still supported."
+    ),
 )
 @click.option(
     "--ollama-model",
@@ -228,7 +232,9 @@ def extract(
     if not preview:
         for spec in provider_specs:
             try:
-                provider_dicts.append(parse_provider(spec))
+                provider_dicts.append(
+                    parse_provider(spec, ollama_base_url=ollama_base_url)
+                )
             except ValueError as e:
                 click.echo(f"Error: {e}", err=True)
                 raise SystemExit(1) from e

@@ -130,6 +130,24 @@ def test_build_ollama_provider_with_base_url() -> None:
     }
 
 
+def test_parse_provider_typed_ollama_preserves_exact_model_name() -> None:
+    p = parse_provider("ollama:qwen3-coder:30b")
+    assert p == "ollama:chat:qwen3-coder:30b"
+
+
+def test_parse_provider_typed_ollama_with_inline_base_url() -> None:
+    p = parse_provider("ollama:qwen3-coder:30b=http://127.0.0.1:11434")
+    assert p == {
+        "id": "ollama:chat:qwen3-coder:30b",
+        "config": {"apiBaseUrl": "http://127.0.0.1:11434"},
+    }
+
+
+def test_parse_provider_typed_openai_model() -> None:
+    p = parse_provider("openai:gpt-5.4")
+    assert p == {"id": "openai:chat:gpt-5.4"}
+
+
 def test_build_judge_provider_openai_uses_env_var_api_key() -> None:
     p = build_judge_provider(
         provider="openai",

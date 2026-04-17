@@ -33,8 +33,8 @@ tap summary --since 7d
 tap extract \
   --since 7d \
   --max-prompts 50 \
-  --ollama-model qwen3-coder:30b \
-  --ollama-model deepseek-coder:33b \
+  --provider ollama:qwen3-coder:30b \
+  --provider ollama:deepseek-coder:33b \
   --output eval.yaml
 
 promptfoo eval
@@ -48,13 +48,21 @@ tap extract \
   --output eval.yaml
 ```
 
+Provider formats:
+
+- `ollama:<model>` (recommended for local Ollama, preserves exact model names)
+- `ollama:<model>=<base_url>` (optional Ollama URL override)
+- `openai:<model>` (OpenAI-hosted model)
+- `openai:<model>=<base_url>` (OpenAI-compatible endpoint override)
+- `name=<base_url>` (legacy OpenAI-compatible local endpoint syntax)
+
 To enable LLM-as-judge assertions for open-ended coding prompts:
 
 ```bash
 export OPENAI_API_KEY=...
 
 tap extract \
-  --ollama-model qwen3-coder:30b \
+  --provider ollama:qwen3-coder:30b \
   --judge-provider openai \
   --judge-model gpt-5.4 \
   --output eval.yaml

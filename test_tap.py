@@ -306,8 +306,21 @@ def test_parse_provider_first_equals_splits_name_and_url() -> None:
     assert p["config"]["baseURL"] == "http://host/path?a=b&c=d"
 
 
+def test_parse_provider_typed_ollama_and_global_base_url() -> None:
+    p = parse_provider("ollama:qwen3-coder:30b", ollama_base_url="http://127.0.0.1:11434")
+    assert p == {
+        "id": "ollama:chat:qwen3-coder:30b",
+        "config": {"apiBaseUrl": "http://127.0.0.1:11434"},
+    }
+
+
+def test_parse_provider_typed_ollama_keeps_exact_model_name() -> None:
+    p = parse_provider("ollama:qwen3-coder:30b")
+    assert p == "ollama:chat:qwen3-coder:30b"
+
+
 def test_parse_provider_malformed() -> None:
-    with pytest.raises(ValueError, match="NAME=BASE_URL"):
+    with pytest.raises(ValueError, match="ollama:MODEL"):
         parse_provider("no-equals-sign")
     with pytest.raises(ValueError, match="name before"):
         parse_provider("=http://127.0.0.1:8080/v1")
@@ -615,6 +628,45 @@ def test_extract_accepts_ollama_model_without_provider(tmp_path) -> None:
                 "extract",
                 "--ollama-model",
                 "qwen3-coder:30b",
+                "--output",
+                str(out),
+                "--min-length",
+                "1",
+            ],
+        )
+    assert result.exit_code == 0
+    doc = yaml.safe_load(out.read_text())
+    assert doc["providers"] == ["ollama:chat:qwen3-coder:30b"]
+
+
+def test_extract_accepts_typed_ollama_provider_spec(tmp_path) -> None:
+    out = tmp_path / "out.yaml"
+    outcome = MorphCollectOutcome(
+        run_hashes=["run1"],
+        runs_with_trace=1,
+        traces_loaded=1,
+        traces_after_date_filter=1,
+        skipped_runs=0,
+        skipped_traces=0,
+        trace_timestamps_utc=[],
+        pairs_before_filter=[
+            {
+                "prompt": "Improve CLI option naming and update docs with examples.",
+                "response": "Use explicit option names and document the migration path.",
+                "timestamp": "2026-04-05T00:03:28Z",
+                "trace_hash": "h1",
+            }
+        ],
+    )
+    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
+        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    ):
+        result = CliRunner().invoke(
+            cli,
+            [
+                "extract",
+                "--provider",
+                "ollama:qwen3-coder:30b",
                 "--output",
                 str(out),
                 "--min-length",

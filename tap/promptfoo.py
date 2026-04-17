@@ -178,12 +178,53 @@ def generate_assertions(response_text: str) -> list[dict[str, str]]:
     return assertions[:_MAX_ASSERTIONS]
 
 
-def parse_provider(value: str) -> dict[str, Any]:
-    """Parse ``NAME=BASE_URL`` into a promptfoo provider dict."""
+def parse_provider(
+    value: str,
+    *,
+    ollama_base_url: str | None = None,
+) -> dict[str, Any] | str:
+    """Parse a generation provider spec into a promptfoo provider entry.
+
+    Supported forms:
+    - ``ollama:MODEL`` (preferred for local Ollama)
+    - ``ollama:MODEL=BASE_URL`` (optional Ollama URL override)
+    - ``openai:MODEL`` (OpenAI-hosted model)
+    - ``openai:MODEL=BASE_URL`` (OpenAI-compatible endpoint)
+    - ``NAME=BASE_URL`` (legacy OpenAI-compatible local endpoint)
+    """
     raw = value.strip()
+    if not raw:
+        raise ValueError("Invalid provider: value is empty.")
+
+    provider_type, sep, remainder = raw.partition(":")
+    if sep and provider_type.strip().lower() in {"ollama", "openai"}:
+        normalized_type = provider_type.strip().lower()
+        model_part, has_inline_base_url, inline_base_url = remainder.partition("=")
+        model = model_part.strip()
+        if not model:
+            raise ValueError(
+                f"Invalid provider {value!r}: missing model after '{normalized_type}:'."
+            )
+        base_url = inline_base_url.strip() if has_inline_base_url else None
+        if has_inline_base_url and not base_url:
+            raise ValueError(
+                f"Invalid provider {value!r}: base URL after '=' is empty."
+            )
+        if normalized_type == "ollama":
+            return build_ollama_provider(
+                model,
+                base_url=base_url if has_inline_base_url else ollama_base_url,
+            )
+        provider: dict[str, Any] = {"id": f"openai:chat:{model}"}
+        if has_inline_base_url:
+            provider["config"] = {"baseURL": base_url}
+        return provider
+
+    # Backward-compatible legacy mode: NAME=BASE_URL
     if "=" not in raw:
         raise ValueError(
-            f"Invalid provider {value!r}: expected NAME=BASE_URL (e.g. qwen3.5=http://127.0.0.1:8080/v1)."
+            f"Invalid provider {value!r}: expected one of "
+            "'ollama:MODEL', 'openai:MODEL', or legacy 'NAME=BASE_URL'."
         )
     name, _, rest = raw.partition("=")
     name = name.strip()
