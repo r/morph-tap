@@ -12,8 +12,10 @@ from click.testing import CliRunner
 from tap import extract_pairs, generate_promptfoo_config, parse_provider
 from tap.cli import cli
 from tap.morph_collect import MorphCollectOutcome
+from tap.promptfoo import build_judge_provider, build_ollama_provider
 from tap.prompt_filter import (
     filter_pairs,
+    parse_include_patterns,
     parse_skip_patterns,
     should_skip_prompt,
 )
@@ -356,9 +358,15 @@ def test_extract_help_includes_debug_flag() -> None:
     result = CliRunner().invoke(cli, ["extract", "--help"])
     assert result.exit_code == 0
     assert "--debug" in result.output
+    assert "--ollama-model" in result.output
+    assert "--ollama-base-url" in result.output
+    assert "--judge-provider" in result.output
+    assert "--judge-model" in result.output
+    assert "--judge-api-key-env" in result.output
     assert "--since" in result.output
     assert "--until" in result.output
     assert "--min-length" in result.output
+    assert "--include-patterns" in result.output
     assert "--skip-patterns" in result.output
 
 
@@ -569,6 +577,111 @@ def test_generate_promptfoo_config_multiline_prompt_roundtrips_yaml() -> None:
     assert "not in yaml" not in y
 
 
+def test_build_ollama_provider_default_string_id() -> None:
+    assert build_ollama_provider("qwen3-coder:30b") == "ollama:chat:qwen3-coder:30b"
+
+
+def test_build_judge_provider_defaults_to_gpt_5_4_and_env_var() -> None:
+    judge = build_judge_provider(provider="openai")
+    assert judge["id"] == "openai:chat:gpt-5.4"
+    assert judge["config"]["apiKey"] == "${OPENAI_API_KEY}"
+
+
+def test_extract_accepts_ollama_model_without_provider(tmp_path) -> None:
+    out = tmp_path / "out.yaml"
+    outcome = MorphCollectOutcome(
+        run_hashes=["run1"],
+        runs_with_trace=1,
+        traces_loaded=1,
+        traces_after_date_filter=1,
+        skipped_runs=0,
+        skipped_traces=0,
+        trace_timestamps_utc=[],
+        pairs_before_filter=[
+            {
+                "prompt": "Fix the flaky test in auth and explain changes in detail.",
+                "response": "Use refresh_token in auth_service and add targeted tests.",
+                "timestamp": "2026-04-05T00:03:28Z",
+                "trace_hash": "h1",
+            }
+        ],
+    )
+    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
+        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    ):
+        result = CliRunner().invoke(
+            cli,
+            [
+                "extract",
+                "--ollama-model",
+                "qwen3-coder:30b",
+                "--output",
+                str(out),
+                "--min-length",
+                "1",
+            ],
+        )
+    assert result.exit_code == 0
+    doc = yaml.safe_load(out.read_text())
+    assert doc["providers"] == ["ollama:chat:qwen3-coder:30b"]
+
+
+def test_extract_judge_mode_writes_llm_rubric_and_env_key_note(tmp_path) -> None:
+    out = tmp_path / "out.yaml"
+    outcome = MorphCollectOutcome(
+        run_hashes=["run1"],
+        runs_with_trace=1,
+        traces_loaded=1,
+        traces_after_date_filter=1,
+        skipped_runs=0,
+        skipped_traces=0,
+        trace_timestamps_utc=[],
+        pairs_before_filter=[
+            {
+                "prompt": "Refactor cache invalidation with tests and no behavior regressions.",
+                "response": "old response anchor",
+                "timestamp": "2026-04-05T00:03:28Z",
+                "trace_hash": "h1",
+            }
+        ],
+    )
+    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
+        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    ):
+        result = CliRunner().invoke(
+            cli,
+            [
+                "extract",
+                "--ollama-model",
+                "qwen3-coder:30b",
+                "--judge-provider",
+                "openai",
+                "--judge-model",
+                "gpt-5.4",
+                "--judge-api-key-env",
+                "OPENAI_API_KEY",
+                "--output",
+                str(out),
+                "--min-length",
+                "1",
+            ],
+        )
+    assert result.exit_code == 0
+    assert "Judge mode enabled" in result.output
+    assert "${OPENAI_API_KEY}" in result.output
+    doc = yaml.safe_load(out.read_text())
+    assert doc["providers"] == ["ollama:chat:qwen3-coder:30b"]
+    assert doc["tests"][0]["assert"][0] == {
+        "type": "javascript",
+        "value": "output.trim().length >= 200",
+    }
+    assert doc["tests"][0]["assert"][1]["type"] == "llm-rubric"
+    assert doc["tests"][0]["assert"][1]["provider"]["id"] == "openai:chat:gpt-5.4"
+    assert doc["tests"][0]["assert"][1]["provider"]["config"]["apiKey"] == (
+        "${OPENAI_API_KEY}"
+    )
+
+
 # --- prompt_filter ---
 
 
@@ -620,6 +733,15 @@ def test_parse_skip_patterns_empty_string_disables() -> None:
     assert parse_skip_patterns("") == []
 
 
+def test_parse_include_patterns_multiple_flags_and_csv() -> None:
+    assert parse_include_patterns(("Fix,Add", "Refactor", " Improve ")) == [
+        "Fix",
+        "Add",
+        "Refactor",
+        "Improve",
+    ]
+
+
 def test_parse_skip_patterns_ignores_empty_segments() -> None:
     assert parse_skip_patterns("a,,b, ,c") == ["a", "b", "c"]
 
@@ -662,3 +784,91 @@ def test_filter_pairs_first_reason_length_before_pattern() -> None:
     assert out == []
     assert stats.skipped_length == 1
     assert stats.skipped_pattern == 0
+
+
+def test_filter_pairs_include_only() -> None:
+    pairs = [
+        {"prompt": "Fix flaky tests in auth", "response": "1"},
+        {"prompt": "Refactor cache invalidation", "response": "2"},
+        {"prompt": "Investigate deployment logs", "response": "3"},
+    ]
+    out, stats = filter_pairs(
+        pairs,
+        min_length=1,
+        skip_patterns=[],
+        include_patterns=["fix", "refactor"],
+    )
+    assert [p["prompt"] for p in out] == [
+        "Fix flaky tests in auth",
+        "Refactor cache invalidation",
+    ]
+    assert stats.total == 3
+    assert stats.remaining == 2
+    assert stats.skipped_include == 1
+    assert stats.skipped_pattern == 0
+    assert stats.skipped_length == 0
+
+
+def test_filter_pairs_skip_only() -> None:
+    pairs = [
+        {"prompt": "Fix flaky tests in auth", "response": "1"},
+        {"prompt": "Commit and push this change", "response": "2"},
+        {"prompt": "Improve telemetry docs", "response": "3"},
+    ]
+    out, stats = filter_pairs(
+        pairs,
+        min_length=1,
+        skip_patterns=["commit", "push"],
+    )
+    assert [p["prompt"] for p in out] == [
+        "Fix flaky tests in auth",
+        "Improve telemetry docs",
+    ]
+    assert stats.total == 3
+    assert stats.remaining == 2
+    assert stats.skipped_pattern == 1
+    assert stats.skipped_include == 0
+    assert stats.skipped_length == 0
+
+
+def test_filter_pairs_include_then_skip_combined() -> None:
+    pairs = [
+        {"prompt": "Fix flaky tests in auth", "response": "1"},
+        {"prompt": "Refactor service internals", "response": "2"},
+        {"prompt": "Refactor then commit changes", "response": "3"},
+        {"prompt": "Improve docs", "response": "4"},
+    ]
+    out, stats = filter_pairs(
+        pairs,
+        min_length=1,
+        skip_patterns=["commit"],
+        include_patterns=["fix", "refactor"],
+    )
+    assert [p["prompt"] for p in out] == [
+        "Fix flaky tests in auth",
+        "Refactor service internals",
+    ]
+    assert stats.total == 4
+    assert stats.remaining == 2
+    assert stats.skipped_include == 1
+    assert stats.skipped_pattern == 1
+    assert stats.skipped_length == 0
+
+
+def test_filter_pairs_include_no_matches() -> None:
+    pairs = [
+        {"prompt": "Investigate deployment logs", "response": "1"},
+        {"prompt": "Write release notes", "response": "2"},
+    ]
+    out, stats = filter_pairs(
+        pairs,
+        min_length=1,
+        skip_patterns=[],
+        include_patterns=["fix", "refactor"],
+    )
+    assert out == []
+    assert stats.total == 2
+    assert stats.remaining == 0
+    assert stats.skipped_include == 2
+    assert stats.skipped_pattern == 0
+    assert stats.skipped_length == 0

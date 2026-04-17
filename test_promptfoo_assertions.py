@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import yaml
 
-from tap.promptfoo import generate_assertions, generate_promptfoo_config, parse_provider
+from tap.promptfoo import (
+    build_judge_provider,
+    build_ollama_provider,
+    generate_assertions,
+    generate_open_ended_assertions,
+    generate_promptfoo_config,
+    parse_provider,
+)
 
 
 def test_generate_assertions_code_fence_contains_triple_backtick() -> None:
@@ -108,3 +115,83 @@ def test_generate_promptfoo_config_omits_assert_when_none() -> None:
     y = generate_promptfoo_config(pairs, [parse_provider("x=http://127.0.0.1:1/v1")])
     doc = yaml.safe_load(y)
     assert "assert" not in doc["tests"][0]
+
+
+def test_build_ollama_provider_native_format_default() -> None:
+    p = build_ollama_provider("qwen3-coder:30b")
+    assert p == "ollama:chat:qwen3-coder:30b"
+
+
+def test_build_ollama_provider_with_base_url() -> None:
+    p = build_ollama_provider("qwen3-coder:30b", base_url="http://127.0.0.1:11434")
+    assert p == {
+        "id": "ollama:chat:qwen3-coder:30b",
+        "config": {"apiBaseUrl": "http://127.0.0.1:11434"},
+    }
+
+
+def test_build_judge_provider_openai_uses_env_var_api_key() -> None:
+    p = build_judge_provider(
+        provider="openai",
+        model="gpt-5.4",
+        api_key_env_var="OPENAI_API_KEY",
+    )
+    assert p == {
+        "id": "openai:chat:gpt-5.4",
+        "config": {"apiKey": "${OPENAI_API_KEY}"},
+    }
+
+
+def test_generate_open_ended_assertions_contains_llm_rubric() -> None:
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    assertions = generate_open_ended_assertions(judge)
+    assert assertions[0] == {"type": "javascript", "value": "output.trim().length >= 200"}
+    assert assertions[1]["type"] == "llm-rubric"
+    assert assertions[1]["provider"]["id"] == "openai:chat:gpt-5.4"
+    assert "strong, actionable answer" in assertions[1]["value"]
+
+
+def test_generate_promptfoo_config_judge_mode_uses_llm_rubric_assertions() -> None:
+    pairs = [
+        {
+            "prompt": "Refactor the cache layer to reduce stale reads.",
+            "response": "old response anchor",
+            "timestamp": "t",
+            "trace_hash": "h",
+        }
+    ]
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        pairs,
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+    )
+    assert y.startswith("# NOTE: Assertions use llm-rubric")
+    doc = yaml.safe_load(y)
+    assert doc["providers"] == ["ollama:chat:qwen3-coder:30b"]
+    assert doc["tests"][0]["assert"][0] == {
+        "type": "javascript",
+        "value": "output.trim().length >= 200",
+    }
+    assert doc["tests"][0]["assert"][1]["type"] == "llm-rubric"
+    assert doc["tests"][0]["assert"][1]["provider"]["config"]["apiKey"] == (
+        "${OPENAI_API_KEY}"
+    )
+
+
+def test_generate_promptfoo_config_without_judge_keeps_heuristic_assertions() -> None:
+    pairs = [
+        {
+            "prompt": "p",
+            "response": "```\nprint('x')\n```",
+            "timestamp": "t",
+            "trace_hash": "h",
+        }
+    ]
+    y = generate_promptfoo_config(
+        pairs,
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=None,
+    )
+    doc = yaml.safe_load(y)
+    assert doc["tests"][0]["assert"][0] == {"type": "contains", "value": "```"}

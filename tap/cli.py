@@ -9,10 +9,19 @@ import click
 
 from tap.morph import ensure_morph_on_path, set_morph_workspace
 from tap.morph_collect import collect_morph_traces_and_pairs
-from tap.prompt_filter import filter_pairs, parse_skip_patterns
+from tap.prompt_filter import (
+    filter_pairs,
+    parse_include_patterns,
+    parse_skip_patterns,
+)
 from tap.prompt_normalize import deduplicate_pairs
 from tap.preview import preview_pairs
-from tap.promptfoo import generate_promptfoo_config, parse_provider
+from tap.promptfoo import (
+    build_judge_provider,
+    build_ollama_provider,
+    generate_promptfoo_config,
+    parse_provider,
+)
 from tap.sampling import sample_pairs
 from tap.summary import compute_summary_stats, format_summary_report
 from tap.time_window import parse_time_input
@@ -71,6 +80,40 @@ def cli(workspace: str | None) -> None:
     help="OpenAI-compatible provider name and base URL (repeatable). Example: qwen3.5=http://127.0.0.1:8080/v1. Not required with --preview.",
 )
 @click.option(
+    "--ollama-model",
+    "ollama_models",
+    multiple=True,
+    default=(),
+    metavar="MODEL",
+    help="Ollama model name for native promptfoo provider (repeatable). Example: qwen3-coder:30b.",
+)
+@click.option(
+    "--ollama-base-url",
+    default=None,
+    metavar="URL",
+    help="Optional Ollama base URL (defaults to promptfoo/Ollama localhost behavior).",
+)
+@click.option(
+    "--judge-provider",
+    default=None,
+    metavar="NAME",
+    help="Enable llm-rubric assertions with a remote judge provider (currently: openai).",
+)
+@click.option(
+    "--judge-model",
+    default="gpt-5.4",
+    show_default=True,
+    metavar="MODEL",
+    help="Judge model for --judge-provider (used by llm-rubric assertions).",
+)
+@click.option(
+    "--judge-api-key-env",
+    default="OPENAI_API_KEY",
+    show_default=True,
+    metavar="ENV_VAR",
+    help="Environment variable name used for judge API key.",
+)
+@click.option(
     "--output",
     "-o",
     "output_path",
@@ -103,6 +146,13 @@ def cli(workspace: str | None) -> None:
     help="Minimum stripped prompt length (shorter prompts are excluded).",
 )
 @click.option(
+    "--include-patterns",
+    "include_patterns_values",
+    multiple=True,
+    default=(),
+    help="Include only prompts containing these substrings (case-insensitive). Repeat flag or pass comma-separated values.",
+)
+@click.option(
     "--skip-patterns",
     "skip_patterns_csv",
     default="commit,push,format,lint",
@@ -131,11 +181,17 @@ def cli(workspace: str | None) -> None:
 )
 def extract(
     provider_specs: tuple[str, ...],
+    ollama_models: tuple[str, ...],
+    ollama_base_url: str | None,
+    judge_provider: str | None,
+    judge_model: str,
+    judge_api_key_env: str,
     output_path: str | None,
     debug: bool,
     since: str | None,
     until: str | None,
     min_length: int,
+    include_patterns_values: tuple[str, ...],
     skip_patterns_csv: str,
     max_prompts: int | None,
     preview: bool,
@@ -145,9 +201,10 @@ def extract(
     configure_tap_logging(debug=debug)
 
     if not preview:
-        if not provider_specs:
+        if not provider_specs and not ollama_models:
             click.echo(
-                "Error: --provider is required unless --preview is set.",
+                "Error: at least one generation provider is required "
+                "(use --provider and/or --ollama-model) unless --preview is set.",
                 err=True,
             )
             raise SystemExit(1)
@@ -166,11 +223,30 @@ def extract(
     if not ensure_morph_on_path():
         raise SystemExit(1)
 
-    provider_dicts: list[dict[str, Any]] = []
+    provider_dicts: list[dict[str, Any] | str] = []
+    judge_provider_dict: dict[str, Any] | None = None
     if not preview:
         for spec in provider_specs:
             try:
                 provider_dicts.append(parse_provider(spec))
+            except ValueError as e:
+                click.echo(f"Error: {e}", err=True)
+                raise SystemExit(1) from e
+        for model in ollama_models:
+            try:
+                provider_dicts.append(
+                    build_ollama_provider(model, base_url=ollama_base_url)
+                )
+            except ValueError as e:
+                click.echo(f"Error: {e}", err=True)
+                raise SystemExit(1) from e
+        if judge_provider is not None:
+            try:
+                judge_provider_dict = build_judge_provider(
+                    provider=judge_provider,
+                    model=judge_model,
+                    api_key_env_var=judge_api_key_env,
+                )
             except ValueError as e:
                 click.echo(f"Error: {e}", err=True)
                 raise SystemExit(1) from e
@@ -201,10 +277,17 @@ def extract(
     if date_filter_active:
         logger.info("After date filtering: %d traces", traces_after_date_filter)
 
+    include_patterns = parse_include_patterns(include_patterns_values)
     skip_patterns = parse_skip_patterns(skip_patterns_csv)
-    filtered_pairs, pf_stats = filter_pairs(all_pairs, min_length, skip_patterns)
+    filtered_pairs, pf_stats = filter_pairs(
+        all_pairs,
+        min_length,
+        skip_patterns,
+        include_patterns=include_patterns,
+    )
     logger.info("Extracted %d pairs", pf_stats.total)
     logger.info("After prompt filtering: %d pairs", pf_stats.remaining)
+    logger.info("Skipped %d for include patterns", pf_stats.skipped_include)
     logger.info("Skipped %d for length", pf_stats.skipped_length)
     logger.info("Skipped %d for skip patterns", pf_stats.skipped_pattern)
 
@@ -249,7 +332,11 @@ def extract(
         )
         return
 
-    yaml_text = generate_promptfoo_config(final_pairs, provider_dicts)
+    yaml_text = generate_promptfoo_config(
+        final_pairs,
+        provider_dicts,
+        judge_provider=judge_provider_dict,
+    )
     try:
         write_output(output_path, yaml_text)
     except OSError as e:
@@ -269,6 +356,11 @@ def extract(
     click.echo(
         f"Wrote {output_path} ({len(provider_dicts)} provider(s), {len(final_pairs)} test(s))."
     )
+    if judge_provider_dict is not None:
+        click.echo(
+            "Judge mode enabled: llm-rubric assertions use "
+            f"`{judge_provider_dict['id']}` with `${{{judge_api_key_env}}}`."
+        )
     click.echo(
         f"Summary: {len(run_hashes)} run(s) listed, "
         f"{runs_with_trace} with a trace id, "

@@ -96,6 +96,9 @@ _MIN_IDENTIFIER_LEN = 4
 _MAX_IDENTIFIER_ASSERTIONS = 3
 _LENGTH_THRESHOLD_ORIGINAL = 500
 _LENGTH_ASSERTION_MIN_OUTPUT = 200
+_OPEN_ENDED_MIN_OUTPUT = 200
+_DEFAULT_JUDGE_MODEL = "gpt-5.4"
+_DEFAULT_JUDGE_API_KEY_ENV_VAR = "OPENAI_API_KEY"
 
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _CAMEL = re.compile(r"\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b")
@@ -202,8 +205,87 @@ def parse_provider(value: str) -> dict[str, Any]:
     }
 
 
-def generate_promptfoo_config(pairs: list[dict], providers: list[dict]) -> str:
-    """Build a minimal promptfoo YAML document (prompts + tests; optional weak assertions)."""
+def build_ollama_provider(
+    model: str,
+    *,
+    base_url: str | None = None,
+) -> dict[str, Any] | str:
+    """Build a promptfoo Ollama provider entry."""
+    raw_model = model.strip()
+    if not raw_model:
+        raise ValueError("Invalid Ollama model: model name is empty.")
+    provider_id = f"ollama:chat:{raw_model}"
+    if base_url is None:
+        return provider_id
+    raw_base_url = base_url.strip()
+    if not raw_base_url:
+        raise ValueError("Invalid Ollama base URL: value is empty.")
+    return {"id": provider_id, "config": {"apiBaseUrl": raw_base_url}}
+
+
+def build_judge_provider(
+    *,
+    provider: str,
+    model: str = _DEFAULT_JUDGE_MODEL,
+    api_key_env_var: str = _DEFAULT_JUDGE_API_KEY_ENV_VAR,
+) -> dict[str, Any]:
+    """Build a provider definition for llm-rubric judge assertions."""
+    normalized = provider.strip().lower()
+    if normalized != "openai":
+        raise ValueError(
+            f"Unsupported judge provider {provider!r}; currently only 'openai' is supported."
+        )
+    judge_model = model.strip()
+    if not judge_model:
+        raise ValueError("Invalid judge model: value is empty.")
+    env_var = api_key_env_var.strip()
+    if not env_var:
+        raise ValueError("Invalid judge API key env var: value is empty.")
+    return {
+        "id": f"openai:chat:{judge_model}",
+        "config": {"apiKey": f"${{{env_var}}}"},
+    }
+
+
+def generate_open_ended_assertions(judge_provider: dict[str, Any]) -> list[dict[str, Any]]:
+    """Generate robust assertions for open-ended coding-task prompts."""
+    rubric = (
+        "Evaluate whether the assistant response is a strong, actionable answer to the "
+        "coding task in the prompt.\n\n"
+        "Score high only when the response:\n"
+        "- Directly addresses the requested change.\n"
+        "- Is technically plausible and internally consistent.\n"
+        "- Is specific and actionable (clear steps, code-level guidance, or concrete edits).\n"
+        "- Includes implementation detail when appropriate for bug fixes, refactors, CLI "
+        "improvements, tests, or configuration changes.\n"
+        "- Respects constraints stated in the prompt.\n"
+        "- Avoids unnecessary requests for clarification when enough context is provided.\n\n"
+        "Score low when the response:\n"
+        "- Is generic or vague.\n"
+        "- Fails to address the actual task.\n"
+        "- Asks for missing context unnecessarily.\n"
+        "- Provides implausible, off-target, or non-actionable guidance."
+    )
+    return [
+        {
+            "type": "javascript",
+            "value": f"output.trim().length >= {_OPEN_ENDED_MIN_OUTPUT}",
+        },
+        {
+            "type": "llm-rubric",
+            "provider": judge_provider,
+            "value": rubric,
+        },
+    ]
+
+
+def generate_promptfoo_config(
+    pairs: list[dict],
+    providers: list[dict[str, Any] | str],
+    *,
+    judge_provider: dict[str, Any] | None = None,
+) -> str:
+    """Build a promptfoo YAML document with configurable assertion strategy."""
     tests: list[dict[str, Any]] = []
     for pair in pairs:
         entry: dict[str, Any] = {
@@ -214,7 +296,12 @@ def generate_promptfoo_config(pairs: list[dict], providers: list[dict]) -> str:
             },
         }
         raw_response = pair.get("response", "")
-        asserts = generate_assertions(raw_response) if isinstance(raw_response, str) else []
+        if judge_provider is not None:
+            asserts = generate_open_ended_assertions(judge_provider)
+        else:
+            asserts = (
+                generate_assertions(raw_response) if isinstance(raw_response, str) else []
+            )
         if asserts:
             entry["assert"] = asserts
         tests.append(entry)
@@ -234,8 +321,14 @@ def generate_promptfoo_config(pairs: list[dict], providers: list[dict]) -> str:
         allow_unicode=True,
         width=4096,
     )
-    header = (
-        "# NOTE: Assertions are heuristic and derived from original responses.\n"
-        "# They are intended to catch obvious failures, not enforce exact correctness.\n"
-    )
+    if judge_provider is not None:
+        header = (
+            "# NOTE: Assertions use llm-rubric for open-ended coding prompts.\n"
+            "# Judge provider credentials are read from environment variables only.\n"
+        )
+    else:
+        header = (
+            "# NOTE: Assertions are heuristic and derived from original responses.\n"
+            "# They are intended to catch obvious failures, not enforce exact correctness.\n"
+        )
     return header + text.rstrip() + "\n"

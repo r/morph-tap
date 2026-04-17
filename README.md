@@ -33,12 +33,34 @@ tap summary --since 7d
 tap extract \
   --since 7d \
   --max-prompts 50 \
-  --provider qwen3.5=http://127.0.0.1:8080/v1 \
-  --provider gemma4=http://127.0.0.1:8081/v1 \
+  --ollama-model qwen3-coder:30b \
+  --ollama-model deepseek-coder:33b \
   --output eval.yaml
 
 promptfoo eval
 ```
+
+To use OpenAI-compatible local endpoints instead of Ollama-native providers, keep using:
+
+```bash
+tap extract \
+  --provider qwen3.5=http://127.0.0.1:8080/v1 \
+  --output eval.yaml
+```
+
+To enable LLM-as-judge assertions for open-ended coding prompts:
+
+```bash
+export OPENAI_API_KEY=...
+
+tap extract \
+  --ollama-model qwen3-coder:30b \
+  --judge-provider openai \
+  --judge-model gpt-5.4 \
+  --output eval.yaml
+```
+
+`--judge-provider openai` switches assertions to a length check + `llm-rubric` and reads credentials from environment variables only (default: `OPENAI_API_KEY`). No secrets are written into generated YAML.
 
 If you need to read a different Morph workspace than your current directory, use:
 
