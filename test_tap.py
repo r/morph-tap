@@ -350,6 +350,7 @@ def test_generate_promptfoo_config_contains_expected_sections() -> None:
     assert "http://127.0.0.1:8081/v1" in y
     assert "sk-local" in y
     assert "{{prompt}}" in y
+    assert "complete, self-contained answer" in y
     assert "Fix the failing test in auth.py" in y
     assert "Refactor the cache layer" in y
     assert "5cb3bef6deadbeef" in y
@@ -363,7 +364,9 @@ def test_generate_promptfoo_config_empty_pairs() -> None:
     doc = yaml.safe_load(y)
     assert doc["description"] == "Morph trace evaluation"
     assert len(doc["providers"]) == 1
-    assert doc["prompts"] == ["{{prompt}}"]
+    assert len(doc["prompts"]) == 1
+    assert doc["prompts"][0].endswith("{{prompt}}")
+    assert "complete, self-contained answer" in doc["prompts"][0]
     assert doc["tests"] == []
 
 

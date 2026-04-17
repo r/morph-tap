@@ -100,6 +100,12 @@ _OPEN_ENDED_MIN_OUTPUT = 200
 _DEFAULT_JUDGE_MODEL = "gpt-5.4"
 _DEFAULT_JUDGE_API_KEY_ENV_VAR = "OPENAI_API_KEY"
 
+SINGLE_SHOT_PREFIX = (
+    "You must provide a complete, self-contained answer to the task below. "
+    "Do not ask for clarification. Do not describe what you will do. "
+    "Produce the final result directly.\n\n"
+)
+
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _CAMEL = re.compile(r"\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b")
 _PASCAL = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][a-zA-Z0-9]*)+\b")
@@ -347,10 +353,12 @@ def generate_promptfoo_config(
             entry["assert"] = asserts
         tests.append(entry)
 
+    prompt_template = SINGLE_SHOT_PREFIX + "{{prompt}}"
+
     doc: dict[str, Any] = {
         "description": "Morph trace evaluation",
         "providers": providers,
-        "prompts": ["{{prompt}}"],
+        "prompts": [prompt_template],
         "tests": tests,
     }
 

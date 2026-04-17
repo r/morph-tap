@@ -5,6 +5,7 @@ from __future__ import annotations
 import yaml
 
 from tap.promptfoo import (
+    SINGLE_SHOT_PREFIX,
     build_judge_provider,
     build_ollama_provider,
     generate_assertions,
@@ -195,6 +196,64 @@ def test_generate_promptfoo_config_judge_mode_uses_llm_rubric_assertions() -> No
     assert doc["tests"][0]["assert"][1]["provider"]["config"]["apiKey"] == (
         "${OPENAI_API_KEY}"
     )
+
+
+def test_single_shot_prefix_applied_to_prompt_template() -> None:
+    """The prompt template wraps {{prompt}} with the single-shot instruction prefix."""
+    pairs = [
+        {
+            "prompt": "Fix the flaky test in auth.py",
+            "response": "here is the fix",
+            "timestamp": "t",
+            "trace_hash": "h",
+        }
+    ]
+    y = generate_promptfoo_config(pairs, [parse_provider("x=http://127.0.0.1:1/v1")])
+    doc = yaml.safe_load(y)
+    template = doc["prompts"][0]
+    assert template.startswith(SINGLE_SHOT_PREFIX)
+    assert template.endswith("{{prompt}}")
+    assert "Do not ask for clarification" in template
+    assert "Do not describe what you will do" in template
+    assert "Produce the final result directly" in template
+
+
+def test_single_shot_prefix_preserves_original_prompt_in_vars() -> None:
+    """The original prompt text is stored unmodified in test vars."""
+    original = "Refactor the cache layer to reduce stale reads."
+    pairs = [
+        {
+            "prompt": original,
+            "response": "old response",
+            "timestamp": "t",
+            "trace_hash": "h",
+        }
+    ]
+    y = generate_promptfoo_config(pairs, [parse_provider("x=http://127.0.0.1:1/v1")])
+    doc = yaml.safe_load(y)
+    assert doc["tests"][0]["vars"]["prompt"] == original
+
+
+def test_single_shot_prefix_applied_with_judge_mode() -> None:
+    """Single-shot prefix is present in both judge and heuristic modes."""
+    pairs = [
+        {
+            "prompt": "Add retry logic to the HTTP client.",
+            "response": "old response",
+            "timestamp": "t",
+            "trace_hash": "h",
+        }
+    ]
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        pairs,
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+    )
+    doc = yaml.safe_load(y)
+    template = doc["prompts"][0]
+    assert template.startswith(SINGLE_SHOT_PREFIX)
+    assert template.endswith("{{prompt}}")
 
 
 def test_generate_promptfoo_config_without_judge_keeps_heuristic_assertions() -> None:
