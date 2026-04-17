@@ -167,7 +167,9 @@ def test_generate_open_ended_assertions_contains_llm_rubric() -> None:
     assert assertions[0] == {"type": "javascript", "value": "output.trim().length >= 200"}
     assert assertions[1]["type"] == "llm-rubric"
     assert assertions[1]["provider"]["id"] == "openai:chat:gpt-5.4"
-    assert "strong, actionable answer" in assertions[1]["value"]
+    rubric = assertions[1]["value"]
+    assert "Overall, judge based on usefulness and correctness, not perfection." in rubric
+    assert "Score high only when" not in rubric
 
 
 def test_generate_promptfoo_config_judge_mode_uses_llm_rubric_assertions() -> None:
@@ -287,6 +289,24 @@ def test_ollama_provider_with_judge_and_prefix_no_sk_local() -> None:
     assert judge_in_yaml["config"]["apiKey"] == "${OPENAI_API_KEY}"
 
     assert doc["tests"][0]["vars"]["prompt"] == pairs[0]["prompt"]
+
+
+def test_generated_yaml_does_not_contain_old_strict_rubric() -> None:
+    pairs = [
+        {"prompt": "Fix the bug.", "response": "Done.", "timestamp": "t", "trace_hash": "h"}
+    ]
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(pairs, ["ollama:chat:qwen3-coder:30b"], judge_provider=judge)
+    assert "Score high only when" not in y
+
+
+def test_generated_yaml_contains_new_holistic_rubric() -> None:
+    pairs = [
+        {"prompt": "Fix the bug.", "response": "Done.", "timestamp": "t", "trace_hash": "h"}
+    ]
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(pairs, ["ollama:chat:qwen3-coder:30b"], judge_provider=judge)
+    assert "Overall, judge based on usefulness and correctness, not perfection." in y
 
 
 def test_generate_promptfoo_config_without_judge_keeps_heuristic_assertions() -> None:
