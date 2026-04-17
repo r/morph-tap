@@ -59,7 +59,9 @@ def extract_pairs(
 
     When *include_file_context* is True, ``file_read`` (and optionally
     ``file_edit``) events preceding each turn's response are collected and
-    attached as ``file_context`` on each returned dict.
+    attached as ``file_context`` on each returned dict.  If no such events
+    exist in the trace, ``file_context`` is omitted and must be populated
+    later via :func:`~tap.file_context.enrich_pairs_with_file_context`.
     """
     events = trace_json.get("events")
     if not isinstance(events, list):

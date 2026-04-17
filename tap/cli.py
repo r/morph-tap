@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 import click
 
-from tap.morph import ensure_morph_on_path, set_morph_workspace
+from tap.file_context import enrich_pairs_with_file_context
+from tap.morph import ensure_morph_on_path, get_morph_workspace, set_morph_workspace
 from tap.morph_collect import collect_morph_traces_and_pairs
 from tap.prompt_filter import (
     filter_pairs,
@@ -186,7 +188,7 @@ def cli(workspace: str | None) -> None:
 @click.option(
     "--include-file-context",
     is_flag=True,
-    help="Attach file contents from trace file_read events to each prompt for grounded evaluation.",
+    help="Attach workspace file contents referenced in traces to each prompt for grounded evaluation.",
 )
 @click.option(
     "--include-edits",
@@ -305,6 +307,30 @@ def extract(
     all_pairs = outcome.pairs_before_filter
 
     click.echo(f"Runs listed: {len(run_hashes)}", err=True)
+
+    if include_file_context:
+        workspace = get_morph_workspace() or os.getcwd()
+        enriched = enrich_pairs_with_file_context(
+            all_pairs,
+            workspace,
+            max_files=max_context_files,
+        )
+        logger.info(
+            "event=file_context_enrichment enriched=%d total=%d workspace=%s",
+            enriched, len(all_pairs), workspace,
+        )
+        if enriched:
+            click.echo(
+                f"File context: attached to {enriched}/{len(all_pairs)} pair(s) "
+                f"from {workspace}",
+                err=True,
+            )
+        else:
+            click.echo(
+                "File context: no file references found in responses "
+                "(prompts will be unchanged).",
+                err=True,
+            )
 
     logger.info("Found %d traces", traces_loaded)
     if date_filter_active:

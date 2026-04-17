@@ -25,6 +25,11 @@ def set_morph_workspace(workspace_path: str | None) -> None:
     logger.debug("event=morph_workspace_set workspace=%s", _MORPH_WORKSPACE)
 
 
+def get_morph_workspace() -> str | None:
+    """Return the current Morph workspace path, or None."""
+    return _MORPH_WORKSPACE
+
+
 def _run_morph_command(args: list[str]) -> str | None:
     cmd = ["morph", *args]
     env = None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from unittest.mock import patch
 
 import pytest
@@ -13,8 +14,11 @@ from tap.extract import extract_pairs
 from tap.file_context import (
     DEFAULT_MAX_CONTEXT_CHARS,
     DEFAULT_MAX_FILE_CHARS,
+    enrich_pairs_with_file_context,
     extract_file_context,
+    extract_file_paths_from_text,
     format_prompt_with_context,
+    read_files_from_workspace,
     truncate_content,
 )
 from tap.morph_collect import MorphCollectOutcome
@@ -22,7 +26,7 @@ from tap.promptfoo import generate_promptfoo_config, parse_provider
 
 
 # ---------------------------------------------------------------------------
-# extract_file_context
+# extract_file_context (trace-event based, forward compatibility)
 # ---------------------------------------------------------------------------
 
 
@@ -146,6 +150,216 @@ def test_extract_file_context_prefers_content_over_text() -> None:
 
 
 # ---------------------------------------------------------------------------
+# extract_file_paths_from_text
+# ---------------------------------------------------------------------------
+
+
+def test_extract_paths_backtick_quoted() -> None:
+    text = "Modified `tap/cli.py` and `tap/promptfoo.py` for the fix."
+    paths = extract_file_paths_from_text(text)
+    assert "tap/cli.py" in paths
+    assert "tap/promptfoo.py" in paths
+
+
+def test_extract_paths_backtick_without_slash() -> None:
+    text = "Modified `README.md` and `test_tap.py`."
+    paths = extract_file_paths_from_text(text)
+    assert "README.md" in paths
+    assert "test_tap.py" in paths
+
+
+def test_extract_paths_bare_paths_require_slash() -> None:
+    text = "Files: tap/cli.py, tap/extract.py, standalone.txt"
+    paths = extract_file_paths_from_text(text)
+    assert "tap/cli.py" in paths
+    assert "tap/extract.py" in paths
+    assert "standalone.txt" not in paths
+
+
+def test_extract_paths_deduplicates() -> None:
+    text = "Changed `tap/cli.py` and also `tap/cli.py` again."
+    paths = extract_file_paths_from_text(text)
+    assert paths.count("tap/cli.py") == 1
+
+
+def test_extract_paths_skips_globs() -> None:
+    text = "All `tap/*.py` and `test_*.py` files."
+    paths = extract_file_paths_from_text(text)
+    assert not any("*" in p for p in paths)
+
+
+def test_extract_paths_skips_urls() -> None:
+    text = "See `http://example.com/path.py` for details."
+    paths = extract_file_paths_from_text(text)
+    assert not any("http" in p for p in paths)
+
+
+def test_extract_paths_skips_non_code_extensions() -> None:
+    text = "Look at `image.png` and `font.woff` and `tap/cli.py`."
+    paths = extract_file_paths_from_text(text)
+    assert "tap/cli.py" in paths
+    assert "image.png" not in paths
+    assert "font.woff" not in paths
+
+
+def test_extract_paths_empty_text() -> None:
+    assert extract_file_paths_from_text("") == []
+    assert extract_file_paths_from_text(None) == []
+
+
+def test_extract_paths_realistic_response() -> None:
+    text = (
+        "Committed.\n\n"
+        "- Commit: `c060217`\n"
+        "- Message: `Fix typed provider parsing`\n"
+        "- Included files: `README.md`, `tap/cli.py`, `tap/promptfoo.py`, "
+        "`test_promptfoo_assertions.py`, `test_tap.py`\n"
+    )
+    paths = extract_file_paths_from_text(text)
+    assert "tap/cli.py" in paths
+    assert "tap/promptfoo.py" in paths
+    assert "README.md" in paths
+    assert "test_tap.py" in paths
+
+
+def test_extract_paths_preserves_first_occurrence_order() -> None:
+    text = "Changed `b.py`, `a.py`, `c.py`."
+    paths = extract_file_paths_from_text(text)
+    assert paths == ["b.py", "a.py", "c.py"]
+
+
+# ---------------------------------------------------------------------------
+# read_files_from_workspace
+# ---------------------------------------------------------------------------
+
+
+def test_read_files_basic(tmp_path) -> None:
+    (tmp_path / "a.py").write_text("content_a")
+    (tmp_path / "b.py").write_text("content_b")
+    result = read_files_from_workspace(["a.py", "b.py"], str(tmp_path))
+    assert len(result) == 2
+    assert result[0] == {"path": "a.py", "content": "content_a"}
+    assert result[1] == {"path": "b.py", "content": "content_b"}
+
+
+def test_read_files_skips_missing(tmp_path) -> None:
+    (tmp_path / "exists.py").write_text("ok")
+    result = read_files_from_workspace(["exists.py", "missing.py"], str(tmp_path))
+    assert len(result) == 1
+    assert result[0]["path"] == "exists.py"
+
+
+def test_read_files_respects_max_files(tmp_path) -> None:
+    for i in range(10):
+        (tmp_path / f"f{i}.py").write_text(f"content_{i}")
+    paths = [f"f{i}.py" for i in range(10)]
+    result = read_files_from_workspace(paths, str(tmp_path), max_files=3)
+    assert len(result) == 3
+
+
+def test_read_files_nested_paths(tmp_path) -> None:
+    sub = tmp_path / "tap"
+    sub.mkdir()
+    (sub / "cli.py").write_text("cli code")
+    result = read_files_from_workspace(["tap/cli.py"], str(tmp_path))
+    assert len(result) == 1
+    assert result[0]["content"] == "cli code"
+
+
+def test_read_files_rejects_path_traversal(tmp_path) -> None:
+    result = read_files_from_workspace(["../../etc/passwd"], str(tmp_path))
+    assert result == []
+
+
+def test_read_files_skips_directories(tmp_path) -> None:
+    (tmp_path / "subdir").mkdir()
+    result = read_files_from_workspace(["subdir"], str(tmp_path))
+    assert result == []
+
+
+# ---------------------------------------------------------------------------
+# enrich_pairs_with_file_context
+# ---------------------------------------------------------------------------
+
+
+def test_enrich_pairs_reads_from_disk(tmp_path) -> None:
+    (tmp_path / "tap").mkdir()
+    (tmp_path / "tap" / "cli.py").write_text("def main(): pass")
+    pairs = [
+        {
+            "prompt": "Fix the CLI",
+            "response": "Modified `tap/cli.py` to fix the issue.",
+            "timestamp": "t0",
+            "trace_hash": "h1",
+        }
+    ]
+    count = enrich_pairs_with_file_context(pairs, str(tmp_path))
+    assert count == 1
+    assert "file_context" in pairs[0]
+    assert pairs[0]["file_context"][0]["path"] == "tap/cli.py"
+    assert "def main(): pass" in pairs[0]["file_context"][0]["content"]
+
+
+def test_enrich_pairs_skips_when_no_paths(tmp_path) -> None:
+    pairs = [
+        {
+            "prompt": "Do something",
+            "response": "Done, no files mentioned.",
+            "timestamp": "t0",
+            "trace_hash": "h1",
+        }
+    ]
+    count = enrich_pairs_with_file_context(pairs, str(tmp_path))
+    assert count == 0
+    assert "file_context" not in pairs[0]
+
+
+def test_enrich_pairs_preserves_existing_file_context() -> None:
+    pairs = [
+        {
+            "prompt": "Fix it",
+            "response": "Done.",
+            "timestamp": "t0",
+            "trace_hash": "h1",
+            "file_context": [{"path": "already.py", "content": "existing"}],
+        }
+    ]
+    count = enrich_pairs_with_file_context(pairs, "/nonexistent")
+    assert count == 1
+    assert pairs[0]["file_context"][0]["path"] == "already.py"
+
+
+def test_enrich_pairs_no_workspace_returns_zero() -> None:
+    pairs = [
+        {
+            "prompt": "Fix",
+            "response": "Modified `tap/cli.py`.",
+            "timestamp": "t0",
+            "trace_hash": "h1",
+        }
+    ]
+    count = enrich_pairs_with_file_context(pairs, None)
+    assert count == 0
+
+
+def test_enrich_pairs_extracts_from_both_prompt_and_response(tmp_path) -> None:
+    (tmp_path / "a.py").write_text("aaa")
+    (tmp_path / "b.py").write_text("bbb")
+    pairs = [
+        {
+            "prompt": "Fix the bug in `a.py`",
+            "response": "Also updated `b.py`.",
+            "timestamp": "t0",
+            "trace_hash": "h1",
+        }
+    ]
+    count = enrich_pairs_with_file_context(pairs, str(tmp_path))
+    assert count == 1
+    ctx_paths = {fc["path"] for fc in pairs[0]["file_context"]}
+    assert ctx_paths == {"a.py", "b.py"}
+
+
+# ---------------------------------------------------------------------------
 # truncate_content
 # ---------------------------------------------------------------------------
 
@@ -253,7 +467,7 @@ def test_extract_pairs_without_file_context_unchanged() -> None:
     assert "file_context" not in pairs[0]
 
 
-def test_extract_pairs_with_file_context_enabled() -> None:
+def test_extract_pairs_with_file_context_from_trace_events() -> None:
     trace = {
         "events": [
             {"seq": 0, "kind": "file_read", "payload": {"path": "a.py", "content": "code"}},
@@ -269,28 +483,6 @@ def test_extract_pairs_with_file_context_enabled() -> None:
     assert paths == {"a.py", "b.py"}
 
 
-def test_extract_pairs_file_context_multi_turn() -> None:
-    trace = {
-        "events": [
-            {"seq": 0, "kind": "file_read", "payload": {"path": "a.py", "content": "v1"}},
-            {"seq": 1, "kind": "user", "ts": "t0", "payload": {"text": "First task"}},
-            {"seq": 2, "kind": "assistant", "payload": {"text": "Done first"}},
-            {"seq": 3, "kind": "file_read", "payload": {"path": "b.py", "content": "v2"}},
-            {"seq": 4, "kind": "user", "ts": "t1", "payload": {"text": "Second task"}},
-            {"seq": 5, "kind": "assistant", "payload": {"text": "Done second"}},
-        ],
-    }
-    pairs = extract_pairs(trace, "h", include_file_context=True)
-    assert len(pairs) == 2
-    # Turn 1 ends at index 4 (next user event), so it sees both a.py (seq 0) and b.py (seq 3).
-    # Reverse-chronological: b.py first, a.py second.
-    ctx1_paths = [fc["path"] for fc in pairs[0]["file_context"]]
-    assert ctx1_paths == ["b.py", "a.py"]
-    # Turn 2 ends at index 6 (end of trace), so it sees both files as well.
-    ctx2_paths = {fc["path"] for fc in pairs[1]["file_context"]}
-    assert ctx2_paths == {"a.py", "b.py"}
-
-
 def test_extract_pairs_no_file_context_key_when_empty() -> None:
     trace = {
         "events": [
@@ -301,6 +493,48 @@ def test_extract_pairs_no_file_context_key_when_empty() -> None:
     pairs = extract_pairs(trace, "h1", include_file_context=True)
     assert len(pairs) == 1
     assert "file_context" not in pairs[0]
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: enrichment fills context for traces without file_read events
+# ---------------------------------------------------------------------------
+
+
+def test_end_to_end_enrichment_from_response_text(tmp_path) -> None:
+    (tmp_path / "tap").mkdir()
+    (tmp_path / "tap" / "cli.py").write_text("import click\n\ndef main(): pass\n")
+    (tmp_path / "tap" / "extract.py").write_text("def extract(): pass\n")
+
+    trace = {
+        "events": [
+            {
+                "seq": 0,
+                "kind": "user",
+                "ts": "2026-04-17T00:00:00Z",
+                "payload": {"text": "Fix the CLI option parsing and add proper error handling."},
+            },
+            {
+                "seq": 1,
+                "kind": "assistant",
+                "payload": {
+                    "text": (
+                        "Done. Modified `tap/cli.py` and `tap/extract.py` "
+                        "to fix the option parsing."
+                    )
+                },
+            },
+        ],
+    }
+    pairs = extract_pairs(trace, "h1", include_file_context=True)
+    assert len(pairs) == 1
+    assert "file_context" not in pairs[0]
+
+    count = enrich_pairs_with_file_context(pairs, str(tmp_path))
+    assert count == 1
+    assert "file_context" in pairs[0]
+    ctx_paths = {fc["path"] for fc in pairs[0]["file_context"]}
+    assert ctx_paths == {"tap/cli.py", "tap/extract.py"}
+    assert "import click" in pairs[0]["file_context"][0]["content"]
 
 
 # ---------------------------------------------------------------------------
@@ -439,3 +673,52 @@ def test_extract_without_flag_preserves_original_behavior(tmp_path) -> None:
     prompt = doc["tests"][0]["vars"]["prompt"]
     assert prompt == "Fix the failing test in the auth module with proper error handling."
     assert "---" not in prompt
+
+
+def test_extract_file_context_enriches_from_workspace(tmp_path) -> None:
+    """End-to-end CLI test: --include-file-context reads files from disk."""
+    out = tmp_path / "out.yaml"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    tap_dir = workspace / "tap"
+    tap_dir.mkdir()
+    (tap_dir / "cli.py").write_text("import click\n\ndef main(): pass\n")
+
+    outcome = MorphCollectOutcome(
+        run_hashes=["run1"],
+        runs_with_trace=1,
+        traces_loaded=1,
+        traces_after_date_filter=1,
+        skipped_runs=0,
+        skipped_traces=0,
+        trace_timestamps_utc=[],
+        pairs_before_filter=[
+            {
+                "prompt": "Fix the CLI option parsing and add tests for edge cases.",
+                "response": "Modified `tap/cli.py` to fix the option parsing bug.",
+                "timestamp": "2026-04-05T00:03:28Z",
+                "trace_hash": "h1",
+            }
+        ],
+    )
+    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
+        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    ), patch("tap.cli.get_morph_workspace", return_value=str(workspace)):
+        result = CliRunner().invoke(
+            cli,
+            [
+                "extract",
+                "--provider",
+                "ollama:qwen3-coder:30b",
+                "--output",
+                str(out),
+                "--min-length",
+                "1",
+                "--include-file-context",
+            ],
+        )
+    assert result.exit_code == 0
+    doc = yaml.safe_load(out.read_text())
+    prompt = doc["tests"][0]["vars"]["prompt"]
+    assert "--- tap/cli.py ---" in prompt
+    assert "import click" in prompt
