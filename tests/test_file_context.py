@@ -21,7 +21,7 @@ from tap.file_context import (
     read_files_from_workspace,
     truncate_content,
 )
-from tap.morph_collect import MorphCollectOutcome
+from tap.morph_adapter import CollectResult
 from tap.promptfoo import generate_promptfoo_config, parse_provider
 
 
@@ -591,15 +591,11 @@ def test_extract_help_includes_file_context_flags() -> None:
 
 def test_extract_with_include_file_context_flag(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    outcome = MorphCollectOutcome(
-        run_hashes=["run1"],
-        runs_with_trace=1,
-        traces_loaded=1,
-        traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
+    cr = CollectResult(
+        run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
+        traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
         trace_timestamps_utc=[],
-        pairs_before_filter=[
+        pairs=[
             {
                 "prompt": "Fix the regression in the list command with proper test coverage.",
                 "response": "Here's the fix with refresh_token handling and tests.",
@@ -611,19 +607,16 @@ def test_extract_with_include_file_context_flag(tmp_path) -> None:
             }
         ],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
     ):
         result = CliRunner().invoke(
             cli,
             [
                 "extract",
-                "--provider",
-                "ollama:qwen3-coder:30b",
-                "--output",
-                str(out),
-                "--min-length",
-                "1",
+                "--provider", "ollama:qwen3-coder:30b",
+                "--output", str(out),
+                "--min-length", "1",
                 "--include-file-context",
             ],
         )
@@ -636,15 +629,11 @@ def test_extract_with_include_file_context_flag(tmp_path) -> None:
 
 def test_extract_without_flag_preserves_original_behavior(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    outcome = MorphCollectOutcome(
-        run_hashes=["run1"],
-        runs_with_trace=1,
-        traces_loaded=1,
-        traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
+    cr = CollectResult(
+        run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
+        traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
         trace_timestamps_utc=[],
-        pairs_before_filter=[
+        pairs=[
             {
                 "prompt": "Fix the failing test in the auth module with proper error handling.",
                 "response": "Applied fix with refresh_token approach.",
@@ -653,19 +642,16 @@ def test_extract_without_flag_preserves_original_behavior(tmp_path) -> None:
             }
         ],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
     ):
         result = CliRunner().invoke(
             cli,
             [
                 "extract",
-                "--provider",
-                "ollama:qwen3-coder:30b",
-                "--output",
-                str(out),
-                "--min-length",
-                "1",
+                "--provider", "ollama:qwen3-coder:30b",
+                "--output", str(out),
+                "--min-length", "1",
             ],
         )
     assert result.exit_code == 0
@@ -684,15 +670,11 @@ def test_extract_file_context_enriches_from_workspace(tmp_path) -> None:
     tap_dir.mkdir()
     (tap_dir / "cli.py").write_text("import click\n\ndef main(): pass\n")
 
-    outcome = MorphCollectOutcome(
-        run_hashes=["run1"],
-        runs_with_trace=1,
-        traces_loaded=1,
-        traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
+    cr = CollectResult(
+        run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
+        traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
         trace_timestamps_utc=[],
-        pairs_before_filter=[
+        pairs=[
             {
                 "prompt": "Fix the CLI option parsing and add tests for edge cases.",
                 "response": "Modified `tap/cli.py` to fix the option parsing bug.",
@@ -701,19 +683,17 @@ def test_extract_file_context_enriches_from_workspace(tmp_path) -> None:
             }
         ],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
-    ), patch("tap.cli.get_morph_workspace", return_value=str(workspace)):
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
+    ):
         result = CliRunner().invoke(
             cli,
             [
+                "--workspace", str(workspace),
                 "extract",
-                "--provider",
-                "ollama:qwen3-coder:30b",
-                "--output",
-                str(out),
-                "--min-length",
-                "1",
+                "--provider", "ollama:qwen3-coder:30b",
+                "--output", str(out),
+                "--min-length", "1",
                 "--include-file-context",
             ],
         )

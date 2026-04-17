@@ -23,4 +23,5 @@ tap = "tap.cli:cli"
 packages = ["tap"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = ["."]

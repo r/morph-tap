@@ -9,6 +9,7 @@ from tap.file_context import (
     extract_file_paths_from_text,
     format_prompt_with_context,
 )
+from tap.morph_adapter import CollectResult, MorphClient, Turn
 from tap.promptfoo import (
     DIFF_OUTPUT_INSTRUCTION,
     build_judge_provider,
@@ -24,7 +25,10 @@ from tap.replay import (
 
 __all__ = [
     "AGENTIC_PREFIX",
+    "CollectResult",
     "DIFF_OUTPUT_INSTRUCTION",
+    "MorphClient",
+    "Turn",
     "build_judge_provider",
     "build_ollama_provider",
     "enrich_pairs_with_file_context",

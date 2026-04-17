@@ -8,7 +8,7 @@ from unittest.mock import patch
 from click.testing import CliRunner
 
 from tap.cli import cli
-from tap.morph_collect import MorphCollectOutcome
+from tap.morph_adapter import CollectResult
 from tap.summary import compute_summary_stats, format_prompt_preview, format_summary_report
 
 
@@ -140,25 +140,20 @@ def test_format_summary_report_no_valid_timestamps_message() -> None:
 
 
 def test_summary_cli_invalid_since_exits() -> None:
-    with patch("tap.cli.ensure_morph_on_path", return_value=True):
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True):
         r = CliRunner().invoke(cli, ["summary", "--since", "not-a-time"])
     assert r.exit_code == 1
     assert "invalid --since" in r.output
 
 
 def test_summary_cli_no_runs_message() -> None:
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs",
-        return_value=MorphCollectOutcome(
-            run_hashes=[],
-            runs_with_trace=0,
-            traces_loaded=0,
-            traces_after_date_filter=0,
-            skipped_runs=0,
-            skipped_traces=0,
-            trace_timestamps_utc=[],
-            pairs_before_filter=[],
-        ),
+    cr = CollectResult(
+        run_hashes=[], runs_with_trace=0, traces_loaded=0,
+        traces_after_date_filter=0, skipped_runs=0, skipped_traces=0,
+        trace_timestamps_utc=[], pairs=[],
+    )
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr,
     ):
         r = CliRunner().invoke(cli, ["summary"])
     assert r.exit_code == 0
@@ -166,19 +161,14 @@ def test_summary_cli_no_runs_message() -> None:
 
 
 def test_summary_cli_prints_report_when_loaded() -> None:
-    outcome = MorphCollectOutcome(
-        run_hashes=["r1"],
-        runs_with_trace=1,
-        traces_loaded=1,
-        traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
+    cr = CollectResult(
+        run_hashes=["r1"], runs_with_trace=1, traces_loaded=1,
+        traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
         trace_timestamps_utc=[datetime(2026, 1, 1, tzinfo=timezone.utc)],
-        pairs_before_filter=[{"prompt": "hello world example", "response": "ok"}],
+        pairs=[{"prompt": "hello world example", "response": "ok"}],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs",
-        return_value=outcome,
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr,
     ):
         r = CliRunner().invoke(
             cli,

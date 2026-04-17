@@ -11,8 +11,24 @@ from click.testing import CliRunner
 
 from tap import extract_pairs, generate_promptfoo_config, parse_provider
 from tap.cli import cli
+from tap.morph_adapter import CollectResult
 from tap.morph_collect import MorphCollectOutcome
 from tap.promptfoo import build_judge_provider, build_ollama_provider
+
+# Helper to build a CollectResult (replaces MorphCollectOutcome in CLI tests)
+def _cr(**kwargs):
+    defaults = dict(
+        run_hashes=[], runs_with_trace=0, traces_loaded=0,
+        traces_after_date_filter=0, skipped_runs=0, skipped_traces=0,
+        trace_timestamps_utc=[], pairs=[],
+    )
+    defaults.update(kwargs)
+    return CollectResult(**defaults)
+
+
+def _mock_morph():
+    """Context managers to patch MorphClient for CLI tests."""
+    return patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True)
 from tap.prompt_filter import (
     filter_pairs,
     parse_include_patterns,
@@ -407,7 +423,9 @@ def test_tap_help_includes_workspace_option() -> None:
 def test_summary_accepts_workspace_option(tmp_path) -> None:
     workspace = tmp_path / "repo"
     workspace.mkdir()
-    outcome = MorphCollectOutcome(
+    from tap.morph_adapter import CollectResult
+
+    cr = CollectResult(
         run_hashes=[],
         runs_with_trace=0,
         traces_loaded=0,
@@ -415,11 +433,11 @@ def test_summary_accepts_workspace_option(tmp_path) -> None:
         skipped_runs=0,
         skipped_traces=0,
         trace_timestamps_utc=[],
-        pairs_before_filter=[],
+        pairs=[],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs",
-        return_value=outcome,
+    with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs",
+        return_value=cr,
     ):
         result = CliRunner().invoke(
             cli,
@@ -547,8 +565,8 @@ def test_parse_trace_first_event_ts_missing_or_invalid() -> None:
 
 def test_extract_invalid_since_exits(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.morph_collect.morph_list_runs", return_value=""
+    with _mock_morph(), patch(
+        "tap.morph_adapter.MorphClient.list_runs", return_value=[]
     ):
         r = CliRunner().invoke(
             cli,
@@ -568,8 +586,8 @@ def test_extract_invalid_since_exits(tmp_path) -> None:
 
 def test_extract_since_after_until_exits(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.morph_collect.morph_list_runs", return_value=""
+    with _mock_morph(), patch(
+        "tap.morph_adapter.MorphClient.list_runs", return_value=[]
     ):
         r = CliRunner().invoke(
             cli,
@@ -617,15 +635,10 @@ def test_build_judge_provider_defaults_to_gpt_5_4_and_env_var() -> None:
 
 def test_extract_accepts_ollama_model_without_provider(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    outcome = MorphCollectOutcome(
-        run_hashes=["run1"],
-        runs_with_trace=1,
-        traces_loaded=1,
+    cr = _cr(
+        run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
         traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
-        trace_timestamps_utc=[],
-        pairs_before_filter=[
+        pairs=[
             {
                 "prompt": "Fix the flaky test in auth and explain changes in detail.",
                 "response": "Use refresh_token in auth_service and add targeted tests.",
@@ -634,8 +647,8 @@ def test_extract_accepts_ollama_model_without_provider(tmp_path) -> None:
             }
         ],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    with _mock_morph(), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
     ):
         result = CliRunner().invoke(
             cli,
@@ -656,15 +669,10 @@ def test_extract_accepts_ollama_model_without_provider(tmp_path) -> None:
 
 def test_extract_accepts_typed_ollama_provider_spec(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    outcome = MorphCollectOutcome(
-        run_hashes=["run1"],
-        runs_with_trace=1,
-        traces_loaded=1,
+    cr = _cr(
+        run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
         traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
-        trace_timestamps_utc=[],
-        pairs_before_filter=[
+        pairs=[
             {
                 "prompt": "Improve CLI option naming and update docs with examples.",
                 "response": "Use explicit option names and document the migration path.",
@@ -673,8 +681,8 @@ def test_extract_accepts_typed_ollama_provider_spec(tmp_path) -> None:
             }
         ],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    with _mock_morph(), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
     ):
         result = CliRunner().invoke(
             cli,
@@ -695,15 +703,10 @@ def test_extract_accepts_typed_ollama_provider_spec(tmp_path) -> None:
 
 def test_extract_judge_mode_writes_llm_rubric_and_env_key_note(tmp_path) -> None:
     out = tmp_path / "out.yaml"
-    outcome = MorphCollectOutcome(
-        run_hashes=["run1"],
-        runs_with_trace=1,
-        traces_loaded=1,
+    cr = _cr(
+        run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
         traces_after_date_filter=1,
-        skipped_runs=0,
-        skipped_traces=0,
-        trace_timestamps_utc=[],
-        pairs_before_filter=[
+        pairs=[
             {
                 "prompt": "Refactor cache invalidation with tests and no behavior regressions.",
                 "response": "old response anchor",
@@ -712,8 +715,8 @@ def test_extract_judge_mode_writes_llm_rubric_and_env_key_note(tmp_path) -> None
             }
         ],
     )
-    with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-        "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+    with _mock_morph(), patch(
+        "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
     ):
         result = CliRunner().invoke(
             cli,

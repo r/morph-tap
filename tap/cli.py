@@ -9,8 +9,7 @@ from typing import Any
 import click
 
 from tap.file_context import enrich_pairs_with_file_context
-from tap.morph import ensure_morph_on_path, get_morph_workspace, set_morph_workspace
-from tap.morph_collect import collect_morph_traces_and_pairs
+from tap.morph_adapter import CollectResult, MorphClient
 from tap.prompt_filter import (
     filter_pairs,
     parse_include_patterns,
@@ -30,6 +29,13 @@ from tap.time_window import parse_time_input
 from tap.utils import configure_tap_logging, write_output
 
 logger = logging.getLogger(__name__)
+
+_MORPH_CLIENT: MorphClient | None = None
+
+
+def _get_client() -> MorphClient:
+    assert _MORPH_CLIENT is not None, "MorphClient not initialized (cli group not invoked)"
+    return _MORPH_CLIENT
 
 
 def _parse_since_until(
@@ -69,7 +75,8 @@ def _parse_since_until(
 )
 def cli(workspace: str | None) -> None:
     """tap — read Morph runs/traces for downstream eval tooling."""
-    set_morph_workspace(workspace)
+    global _MORPH_CLIENT
+    _MORPH_CLIENT = MorphClient(workspace=workspace)
 
 
 @cli.command("extract")
@@ -245,6 +252,7 @@ def extract(
 ) -> None:
     """List runs, fetch traces, extract pairs, and write a promptfoo config YAML."""
     configure_tap_logging(debug=debug)
+    client = _get_client()
 
     if require_diff_output:
         include_file_context = True
@@ -269,7 +277,7 @@ def extract(
             err=True,
         )
 
-    if not ensure_morph_on_path():
+    if not MorphClient.ensure_available():
         raise SystemExit(1)
 
     provider_dicts: list[dict[str, Any] | str] = []
@@ -308,7 +316,7 @@ def extract(
     since_dt, until_dt = parsed
     date_filter_active = since_dt is not None or until_dt is not None
 
-    outcome = collect_morph_traces_and_pairs(
+    result = client.collect_pairs(
         since_dt,
         until_dt,
         include_file_context=include_file_context,
@@ -316,23 +324,23 @@ def extract(
         max_context_files=max_context_files,
         replay_mode=replay_mode,
     )
-    if outcome is None:
+    if result is None:
         logger.warning("event=extract_abort reason=run_list_failed")
         click.echo("Could not list runs; aborting.", err=True)
         raise SystemExit(1)
 
-    run_hashes = outcome.run_hashes
-    traces_loaded = outcome.traces_loaded
-    skipped_runs = outcome.skipped_runs
-    skipped_traces = outcome.skipped_traces
-    runs_with_trace = outcome.runs_with_trace
-    traces_after_date_filter = outcome.traces_after_date_filter
-    all_pairs = outcome.pairs_before_filter
+    run_hashes = result.run_hashes
+    traces_loaded = result.traces_loaded
+    skipped_runs = result.skipped_runs
+    skipped_traces = result.skipped_traces
+    runs_with_trace = result.runs_with_trace
+    traces_after_date_filter = result.traces_after_date_filter
+    all_pairs = result.pairs
 
     click.echo(f"Runs listed: {len(run_hashes)}", err=True)
 
     if include_file_context:
-        workspace = get_morph_workspace() or os.getcwd()
+        workspace = client.workspace or os.getcwd()
         enriched = enrich_pairs_with_file_context(
             all_pairs,
             workspace,
@@ -509,8 +517,9 @@ def summary(
 ) -> None:
     """Print a concise report on Morph traces and extracted prompt/response pairs."""
     configure_tap_logging(debug=debug)
+    client = _get_client()
 
-    if not ensure_morph_on_path():
+    if not MorphClient.ensure_available():
         raise SystemExit(1)
 
     parsed = _parse_since_until(since, until)
@@ -518,30 +527,30 @@ def summary(
         raise SystemExit(1)
     since_dt, until_dt = parsed
 
-    outcome = collect_morph_traces_and_pairs(since_dt, until_dt)
-    if outcome is None:
+    result = client.collect_pairs(since_dt, until_dt)
+    if result is None:
         logger.warning("event=summary_abort reason=run_list_failed")
         click.echo("Could not list runs; aborting.", err=True)
         raise SystemExit(1)
 
-    if not outcome.run_hashes:
+    if not result.run_hashes:
         click.echo("No runs found from `morph run list`.")
         return
 
-    if outcome.traces_loaded == 0:
+    if result.traces_loaded == 0:
         click.echo(
             "No traces were loaded successfully from the listed runs. "
-            f"({len(outcome.run_hashes)} run(s) listed, "
-            f"{outcome.skipped_runs} run(s) skipped before trace fetch.)"
+            f"({len(result.run_hashes)} run(s) listed, "
+            f"{result.skipped_runs} run(s) skipped before trace fetch.)"
         )
         return
 
-    logger.info("event=runs_found count=%d", len(outcome.run_hashes))
-    logger.info("event=traces_loaded count=%d", outcome.traces_loaded)
+    logger.info("event=runs_found count=%d", len(result.run_hashes))
+    logger.info("event=traces_loaded count=%d", result.traces_loaded)
 
     skip_patterns = parse_skip_patterns(skip_patterns_csv)
     filtered_pairs, pf_stats = filter_pairs(
-        outcome.pairs_before_filter, min_length, skip_patterns
+        result.pairs, min_length, skip_patterns
     )
     logger.info("event=pairs_extracted count=%d", pf_stats.total)
     logger.info("event=pairs_after_prompt_filter count=%d", pf_stats.remaining)
@@ -565,9 +574,9 @@ def summary(
         )
 
     stats = compute_summary_stats(
-        runs_found=len(outcome.run_hashes),
-        traces_loaded=outcome.traces_loaded,
-        trace_timestamps_utc=outcome.trace_timestamps_utc,
+        runs_found=len(result.run_hashes),
+        traces_loaded=result.traces_loaded,
+        trace_timestamps_utc=result.trace_timestamps_utc,
         pairs_extracted=pf_stats.total,
         after_prompt_filter=pf_stats.remaining,
         after_deduplication=dedupe_stats.after,

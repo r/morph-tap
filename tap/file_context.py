@@ -1,4 +1,13 @@
-"""Extract and format file context from Morph trace events and workspace files."""
+"""File context formatting and workspace-based enrichment.
+
+Trace-event extraction (``file_read``/``file_edit`` scanning) now lives in
+:mod:`tap.morph_adapter`.  This module keeps:
+
+- Text-based file path extraction (fallback for traces without file events)
+- Disk-based file reading from workspace
+- Enrichment of pairs that lack trace-provided file context
+- Formatting utilities for prompt construction
+"""
 
 from __future__ import annotations
 
@@ -7,10 +16,9 @@ import os
 import re
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from tap.morph_adapter import _extract_file_context_from_events
 
-_FILE_READ_KINDS = frozenset({"file_read"})
-_FILE_EDIT_KINDS = frozenset({"file_edit"})
+logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_FILES = 5
 DEFAULT_MAX_FILE_CHARS = 8_000
@@ -24,33 +32,10 @@ _CODE_EXTENSIONS = frozenset({
 })
 
 _BACKTICK_PATH_RE = re.compile(r"`([^`\s]{2,})`")
-
 _BARE_PATH_RE = re.compile(
     r"(?<![a-zA-Z0-9_/\-.])([a-zA-Z0-9_][a-zA-Z0-9_/\-.]*\.[a-zA-Z]{1,5})(?![a-zA-Z0-9_/\-.])"
 )
-
 _GLOB_CHARS = frozenset({"*", "?", "["})
-
-
-# ---------------------------------------------------------------------------
-# Trace-event based extraction (for traces that have file_read/file_edit)
-# ---------------------------------------------------------------------------
-
-
-def _extract_file_from_event(event: dict) -> tuple[str, str] | None:
-    """Return (path, content) from a file_read or file_edit event, or None."""
-    payload = event.get("payload")
-    if not isinstance(payload, dict):
-        return None
-    path = payload.get("path")
-    if not isinstance(path, str) or not path.strip():
-        return None
-    content = payload.get("content")
-    if content is None:
-        content = payload.get("text")
-    if not isinstance(content, str):
-        return None
-    return path.strip(), content
 
 
 def extract_file_context(
@@ -60,30 +45,11 @@ def extract_file_context(
     include_edits: bool = False,
     max_files: int = DEFAULT_MAX_FILES,
 ) -> list[dict]:
-    """Collect file context events from the trace up to *turn_end*.
-
-    Scans events ``[0, turn_end)`` for ``file_read`` (and optionally
-    ``file_edit``) events.  Deduplicates by path (last occurrence wins) and
-    returns at most *max_files* entries in reverse-chronological order (most
-    recent first).
-    """
-    allowed_kinds = _FILE_READ_KINDS | _FILE_EDIT_KINDS if include_edits else _FILE_READ_KINDS
-
-    by_path: dict[str, tuple[int, str, str]] = {}
-    for i in range(min(turn_end, len(sorted_events))):
-        ev = sorted_events[i]
-        if not isinstance(ev, dict):
-            continue
-        if ev.get("kind") not in allowed_kinds:
-            continue
-        result = _extract_file_from_event(ev)
-        if result is None:
-            continue
-        path, content = result
-        by_path[path] = (i, path, content)
-
-    entries = sorted(by_path.values(), key=lambda t: t[0], reverse=True)
-    return [{"path": path, "content": content} for _, path, content in entries[:max_files]]
+    """Backward-compat shim — delegates to adapter."""
+    return _extract_file_context_from_events(
+        sorted_events, turn_end,
+        include_edits=include_edits, max_files=max_files,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +58,6 @@ def extract_file_context(
 
 
 def _is_code_path(path: str) -> bool:
-    """Return True if *path* looks like a source code file path."""
     _, ext = os.path.splitext(path)
     return ext.lower() in _CODE_EXTENSIONS
 
@@ -102,11 +67,7 @@ def _has_glob(path: str) -> bool:
 
 
 def extract_file_paths_from_text(text: str) -> list[str]:
-    """Extract likely file paths from free-form text (prompt or response).
-
-    Finds backtick-quoted paths and bare path-like tokens with code
-    extensions.  Returns deduplicated paths in first-occurrence order.
-    """
+    """Extract likely file paths from free-form text (prompt or response)."""
     if not isinstance(text, str) or not text:
         return []
 
@@ -156,12 +117,7 @@ def read_files_from_workspace(
     max_files: int = DEFAULT_MAX_FILES,
     max_file_chars: int = DEFAULT_MAX_FILE_CHARS,
 ) -> list[dict]:
-    """Read files from *workspace* for the given *paths*.
-
-    Resolves each path relative to *workspace*.  Skips paths that don't exist,
-    are directories, or are too large to read.  Returns at most *max_files*
-    entries with ``path`` (relative) and ``content`` keys.
-    """
+    """Read files from *workspace* for the given *paths*."""
     ws = Path(workspace).resolve()
     results: list[dict] = []
 
@@ -204,7 +160,7 @@ def read_files_from_workspace(
 
 
 # ---------------------------------------------------------------------------
-# Enrichment (combines extraction + disk read)
+# Enrichment (combines text extraction + disk read)
 # ---------------------------------------------------------------------------
 
 
@@ -215,13 +171,7 @@ def enrich_pairs_with_file_context(
     max_files: int = DEFAULT_MAX_FILES,
     max_file_chars: int = DEFAULT_MAX_FILE_CHARS,
 ) -> int:
-    """Enrich pairs in-place by reading referenced files from the workspace.
-
-    For each pair that has no ``file_context`` yet, extracts file paths from
-    the response text and reads those files from *workspace*.
-
-    Returns the number of pairs that received file context.
-    """
+    """Enrich pairs in-place by reading referenced files from the workspace."""
     if not workspace:
         logger.info("event=file_context_skip reason=no_workspace")
         return 0
@@ -251,10 +201,8 @@ def enrich_pairs_with_file_context(
             continue
 
         file_ctx = read_files_from_workspace(
-            all_paths,
-            workspace,
-            max_files=max_files,
-            max_file_chars=max_file_chars,
+            all_paths, workspace,
+            max_files=max_files, max_file_chars=max_file_chars,
         )
         if file_ctx:
             pair["file_context"] = file_ctx
@@ -274,7 +222,6 @@ def enrich_pairs_with_file_context(
 
 
 def truncate_content(content: str, max_chars: int = DEFAULT_MAX_FILE_CHARS) -> str:
-    """Truncate file content to *max_chars*, appending a marker if truncated."""
     if len(content) <= max_chars:
         return content
     return content[:max_chars] + "\n... (truncated)"
@@ -287,10 +234,7 @@ def format_prompt_with_context(
     max_file_chars: int = DEFAULT_MAX_FILE_CHARS,
     max_context_chars: int = DEFAULT_MAX_CONTEXT_CHARS,
 ) -> str:
-    """Build a prompt string with file context prepended.
-
-    Returns the original *prompt_text* unchanged when *file_contexts* is empty.
-    """
+    """Build a prompt string with file context prepended."""
     if not file_contexts:
         return prompt_text
 

@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 from tap.cli import cli
 from tap.extract import extract_pairs
-from tap.morph_collect import MorphCollectOutcome
+from tap.morph_adapter import CollectResult
 from tap.promptfoo import generate_promptfoo_config, parse_provider
 from tap.replay import (
     AGENTIC_PREFIX,
@@ -411,15 +411,11 @@ class TestCLIReplayMode:
 
     def test_extract_agentic_mode_writes_yaml(self, tmp_path):
         out = tmp_path / "out.yaml"
-        outcome = MorphCollectOutcome(
-            run_hashes=["run1"],
-            runs_with_trace=1,
-            traces_loaded=1,
-            traces_after_date_filter=1,
-            skipped_runs=0,
-            skipped_traces=0,
+        cr = CollectResult(
+            run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
+            traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
             trace_timestamps_utc=[],
-            pairs_before_filter=[
+            pairs=[
                 {
                     "prompt": "Add error handling to the API endpoint with full coverage",
                     "response": "Here is the implementation...",
@@ -433,8 +429,8 @@ class TestCLIReplayMode:
                 }
             ],
         )
-        with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-            "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+        with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+            "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
         ):
             result = CliRunner().invoke(
                 cli,
@@ -455,15 +451,11 @@ class TestCLIReplayMode:
 
     def test_extract_default_is_oneshot(self, tmp_path):
         out = tmp_path / "out.yaml"
-        outcome = MorphCollectOutcome(
-            run_hashes=["run1"],
-            runs_with_trace=1,
-            traces_loaded=1,
-            traces_after_date_filter=1,
-            skipped_runs=0,
-            skipped_traces=0,
+        cr = CollectResult(
+            run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
+            traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
             trace_timestamps_utc=[],
-            pairs_before_filter=[
+            pairs=[
                 {
                     "prompt": "Fix the flaky test in auth and explain changes in detail.",
                     "response": "Use refresh_token and add tests.",
@@ -472,8 +464,8 @@ class TestCLIReplayMode:
                 }
             ],
         )
-        with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-            "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+        with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+            "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
         ):
             result = CliRunner().invoke(
                 cli,
@@ -497,15 +489,11 @@ class TestCLIReplayMode:
         assert "Invalid value" in result.output or "invalid" in result.output.lower()
 
     def test_preview_with_agentic_mode(self):
-        outcome = MorphCollectOutcome(
-            run_hashes=["run1"],
-            runs_with_trace=1,
-            traces_loaded=1,
-            traces_after_date_filter=1,
-            skipped_runs=0,
-            skipped_traces=0,
+        cr = CollectResult(
+            run_hashes=["run1"], runs_with_trace=1, traces_loaded=1,
+            traces_after_date_filter=1, skipped_runs=0, skipped_traces=0,
             trace_timestamps_utc=[],
-            pairs_before_filter=[
+            pairs=[
                 {
                     "prompt": "Implement caching layer with TTL support and invalidation",
                     "response": "Here is the cache...",
@@ -517,8 +505,8 @@ class TestCLIReplayMode:
                 }
             ],
         )
-        with patch("tap.cli.ensure_morph_on_path", return_value=True), patch(
-            "tap.cli.collect_morph_traces_and_pairs", return_value=outcome
+        with patch("tap.morph_adapter.MorphClient.ensure_available", return_value=True), patch(
+            "tap.morph_adapter.MorphClient.collect_pairs", return_value=cr
         ):
             result = CliRunner().invoke(
                 cli,
