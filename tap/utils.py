@@ -29,7 +29,10 @@ def configure_tap_logging(*, debug: bool) -> None:
 
 
 def run_command(
-    cmd: list[str], *, env: dict[str, str] | None = None
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
 ) -> str | None:
     """Run a command; return stdout on success, or None on failure (stderr printed)."""
     run_env = None
@@ -38,11 +41,18 @@ def run_command(
         run_env.update(env)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=run_env,
+            cwd=cwd,
+        )
     except FileNotFoundError:
         logger.warning(
-            "event=morph_command_failed reason=executable_not_found cmd=%s",
+            "event=morph_command_failed reason=executable_not_found cmd=%s cwd=%s",
             " ".join(cmd),
+            cwd,
         )
         click.echo(
             "Error: 'morph' executable not found. Is the Morph CLI installed and on your PATH?",
@@ -52,9 +62,10 @@ def run_command(
 
     if result.returncode != 0:
         logger.warning(
-            "event=morph_command_failed exit_code=%d cmd=%s",
+            "event=morph_command_failed exit_code=%d cmd=%s cwd=%s",
             result.returncode,
             " ".join(cmd),
+            cwd,
         )
         click.echo(
             f"Warning: command failed (exit {result.returncode}): {' '.join(cmd)}",

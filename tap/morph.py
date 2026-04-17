@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 
 import click
 
@@ -16,14 +17,28 @@ _MORPH_WORKSPACE: str | None = None
 def set_morph_workspace(workspace_path: str | None) -> None:
     """Set Morph workspace path used for subprocess calls."""
     global _MORPH_WORKSPACE
-    _MORPH_WORKSPACE = workspace_path
+    if workspace_path is None:
+        _MORPH_WORKSPACE = None
+        logger.debug("event=morph_workspace_set workspace=None")
+        return
+    _MORPH_WORKSPACE = str(Path(workspace_path).expanduser().resolve())
+    logger.debug("event=morph_workspace_set workspace=%s", _MORPH_WORKSPACE)
 
 
 def _run_morph_command(args: list[str]) -> str | None:
+    cmd = ["morph", *args]
     env = None
+    cwd = None
     if _MORPH_WORKSPACE:
         env = {"MORPH_WORKSPACE": _MORPH_WORKSPACE}
-    return run_command(["morph", *args], env=env)
+        cwd = _MORPH_WORKSPACE
+    logger.debug(
+        "event=morph_command cmd=%s workspace=%s cwd=%s",
+        " ".join(cmd),
+        _MORPH_WORKSPACE,
+        cwd,
+    )
+    return run_command(cmd, env=env, cwd=cwd)
 
 
 def ensure_morph_on_path() -> bool:
