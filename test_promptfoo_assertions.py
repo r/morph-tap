@@ -256,6 +256,39 @@ def test_single_shot_prefix_applied_with_judge_mode() -> None:
     assert template.endswith("{{prompt}}")
 
 
+def test_ollama_provider_with_judge_and_prefix_no_sk_local() -> None:
+    """Regression: Ollama evaluated provider + OpenAI judge + prompt prefix must not
+    emit sk-local or openai:chat for the evaluated model."""
+    pairs = [
+        {
+            "prompt": "Fix the flaky test in auth.py and add coverage.",
+            "response": "old response text",
+            "timestamp": "2026-04-05T00:03:28Z",
+            "trace_hash": "abc123",
+        }
+    ]
+    judge = build_judge_provider(provider="openai", model="gpt-5.4")
+    y = generate_promptfoo_config(
+        pairs,
+        ["ollama:chat:qwen3-coder:30b"],
+        judge_provider=judge,
+    )
+    doc = yaml.safe_load(y)
+
+    assert doc["providers"] == ["ollama:chat:qwen3-coder:30b"]
+    assert "sk-local" not in y
+
+    template = doc["prompts"][0]
+    assert template.startswith(SINGLE_SHOT_PREFIX)
+    assert template.endswith("{{prompt}}")
+
+    judge_in_yaml = doc["tests"][0]["assert"][1]["provider"]
+    assert judge_in_yaml["id"] == "openai:chat:gpt-5.4"
+    assert judge_in_yaml["config"]["apiKey"] == "${OPENAI_API_KEY}"
+
+    assert doc["tests"][0]["vars"]["prompt"] == pairs[0]["prompt"]
+
+
 def test_generate_promptfoo_config_without_judge_keeps_heuristic_assertions() -> None:
     pairs = [
         {

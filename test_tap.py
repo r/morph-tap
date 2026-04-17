@@ -328,6 +328,18 @@ def test_parse_provider_malformed() -> None:
         parse_provider("onlyname=")
 
 
+def test_parse_provider_legacy_rejects_non_url_base() -> None:
+    """Legacy NAME=BASE_URL rejects values that aren't HTTP(S) URLs."""
+    with pytest.raises(ValueError, match="does not look like.*HTTP"):
+        parse_provider("qwen=ollama")
+    with pytest.raises(ValueError, match="Did you mean 'ollama:qwen'"):
+        parse_provider("qwen=ollama")
+    with pytest.raises(ValueError, match="does not look like.*HTTP"):
+        parse_provider("model=localhost:11434")
+    with pytest.raises(ValueError, match="does not look like.*HTTP"):
+        parse_provider("model=ftp://host/path")
+
+
 def test_generate_promptfoo_config_contains_expected_sections() -> None:
     providers = [parse_provider("gemma4=http://127.0.0.1:8081/v1")]
     pairs = [

@@ -183,6 +183,24 @@ def cli(workspace: str | None) -> None:
     metavar="N",
     help="Number of prompts to show with --preview (capped by available prompts).",
 )
+@click.option(
+    "--include-file-context",
+    is_flag=True,
+    help="Attach file contents from trace file_read events to each prompt for grounded evaluation.",
+)
+@click.option(
+    "--include-edits",
+    is_flag=True,
+    help="Also include file_edit events when --include-file-context is set.",
+)
+@click.option(
+    "--max-context-files",
+    default=5,
+    show_default=True,
+    type=click.IntRange(min=1),
+    metavar="N",
+    help="Maximum number of file contexts to attach per prompt (requires --include-file-context).",
+)
 def extract(
     provider_specs: tuple[str, ...],
     ollama_models: tuple[str, ...],
@@ -200,6 +218,9 @@ def extract(
     max_prompts: int | None,
     preview: bool,
     preview_count: int,
+    include_file_context: bool,
+    include_edits: bool,
+    max_context_files: int,
 ) -> None:
     """List runs, fetch traces, extract pairs, and write a promptfoo config YAML."""
     configure_tap_logging(debug=debug)
@@ -263,7 +284,13 @@ def extract(
     since_dt, until_dt = parsed
     date_filter_active = since_dt is not None or until_dt is not None
 
-    outcome = collect_morph_traces_and_pairs(since_dt, until_dt)
+    outcome = collect_morph_traces_and_pairs(
+        since_dt,
+        until_dt,
+        include_file_context=include_file_context,
+        include_edits=include_edits,
+        max_context_files=max_context_files,
+    )
     if outcome is None:
         logger.warning("event=extract_abort reason=run_list_failed")
         click.echo("Could not list runs; aborting.", err=True)

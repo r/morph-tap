@@ -33,6 +33,10 @@ class MorphCollectOutcome:
 def collect_morph_traces_and_pairs(
     since_dt: datetime | None,
     until_dt: datetime | None,
+    *,
+    include_file_context: bool = False,
+    include_edits: bool = False,
+    max_context_files: int = 5,
 ) -> MorphCollectOutcome | None:
     """
     List runs, load traces, apply trace-level date filtering, extract pairs.
@@ -170,7 +174,13 @@ def collect_morph_traces_and_pairs(
                 )
 
         traces_after_date_filter += 1
-        trace_pairs = extract_pairs(trace_obj, trace_hash)
+        trace_pairs = extract_pairs(
+            trace_obj,
+            trace_hash,
+            include_file_context=include_file_context,
+            include_edits=include_edits,
+            max_context_files=max_context_files,
+        )
         all_pairs.extend(trace_pairs)
         logger.info(
             "event=pairs_extracted trace=%s count=%d",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from tap.file_context import extract_file_context
+
 _USER_KINDS = frozenset({"prompt", "user"})
 _ASSISTANT_KINDS = frozenset({"response", "assistant"})
 
@@ -41,12 +43,23 @@ def _extract_text(event: dict) -> str:
     return ""
 
 
-def extract_pairs(trace_json: dict, trace_hash: str) -> list[dict]:
+def extract_pairs(
+    trace_json: dict,
+    trace_hash: str,
+    *,
+    include_file_context: bool = False,
+    include_edits: bool = False,
+    max_context_files: int = 5,
+) -> list[dict]:
     """Extract prompt/response pairs from a Morph trace.
 
     Groups events into turns: each user/prompt event starts a new turn, and all
     subsequent assistant/response events (until the next user event) are
     concatenated into a single response string.
+
+    When *include_file_context* is True, ``file_read`` (and optionally
+    ``file_edit``) events preceding each turn's response are collected and
+    attached as ``file_context`` on each returned dict.
     """
     events = trace_json.get("events")
     if not isinstance(events, list):
@@ -55,7 +68,7 @@ def extract_pairs(trace_json: dict, trace_hash: str) -> list[dict]:
     ordered = sorted(enumerate(events), key=lambda ie: _event_sort_key(ie[0], ie[1]))
     sorted_events = [ev for _, ev in ordered]
 
-    turns: list[tuple[str, str, str]] = []  # (prompt_text, ts, boundary_end_exclusive)
+    turns: list[tuple[str, str, str, list[dict]]] = []
     user_indices: list[int] = []
 
     for i, ev in enumerate(sorted_events):
@@ -89,14 +102,26 @@ def extract_pairs(trace_json: dict, trace_hash: str) -> list[dict]:
         if not response_parts:
             continue
 
-        turns.append((prompt_text, "\n\n".join(response_parts), ts_str))
+        file_ctx: list[dict] = []
+        if include_file_context:
+            file_ctx = extract_file_context(
+                sorted_events,
+                end,
+                include_edits=include_edits,
+                max_files=max_context_files,
+            )
 
-    return [
-        {
+        turns.append((prompt_text, "\n\n".join(response_parts), ts_str, file_ctx))
+
+    pairs: list[dict] = []
+    for prompt, response, ts, file_ctx in turns:
+        pair: dict = {
             "prompt": prompt,
             "response": response,
             "timestamp": ts,
             "trace_hash": trace_hash,
         }
-        for prompt, response, ts in turns
-    ]
+        if file_ctx:
+            pair["file_context"] = file_ctx
+        pairs.append(pair)
+    return pairs

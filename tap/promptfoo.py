@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from tap.file_context import format_prompt_with_context
+
 # Common English / boilerplate tokens to avoid as "identifier" anchors.
 _COMMON_IDENTIFIER_SKIP: frozenset[str] = frozenset(
     {
@@ -243,6 +245,15 @@ def parse_provider(
         raise ValueError(
             f"Invalid provider {value!r}: base URL after '=' is empty."
         )
+    if not url.startswith(("http://", "https://")):
+        hint = ""
+        if url.lower() in {"ollama", "ollama:"}:
+            hint = f" Did you mean 'ollama:{name}'?"
+        raise ValueError(
+            f"Invalid provider {value!r}: base URL {url!r} does not look like "
+            f"an HTTP(S) URL.{hint} Use 'ollama:MODEL' for local Ollama or "
+            f"'NAME=http://...' for OpenAI-compatible endpoints."
+        )
     return {
         "id": f"openai:chat:{name}",
         "config": {
@@ -335,8 +346,12 @@ def generate_promptfoo_config(
     """Build a promptfoo YAML document with configurable assertion strategy."""
     tests: list[dict[str, Any]] = []
     for pair in pairs:
+        prompt_text = pair["prompt"]
+        file_ctx = pair.get("file_context")
+        if file_ctx:
+            prompt_text = format_prompt_with_context(prompt_text, file_ctx)
         entry: dict[str, Any] = {
-            "vars": {"prompt": pair["prompt"]},
+            "vars": {"prompt": prompt_text},
             "metadata": {
                 "source_trace": pair["trace_hash"],
                 "original_timestamp": pair["timestamp"],
