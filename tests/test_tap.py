@@ -273,6 +273,89 @@ def test_continue_prompt_variants_skipped() -> None:
         assert extract_pairs(trace, "cv") == [], f"Should skip: {text!r}"
 
 
+def test_agent_control_prompt_with_clarification_skipped() -> None:
+    """The canonical orchestration prompt is excluded as a non-task."""
+    prompt = (
+        "Continue if you have next steps, or stop and ask for clarification"
+        " if you are unsure how to proceed."
+    )
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Do the work"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Part 1"}},
+            {"seq": 2, "kind": "user", "ts": "t1", "payload": {"text": prompt}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "Part 2"}},
+        ],
+    }
+    out = extract_pairs(trace, "ac")
+    assert len(out) == 1, "Continuation/clarification control prompt must be excluded"
+    assert out[0]["prompt"] == "Do the work"
+
+
+def test_continue_if_variants_skipped() -> None:
+    """All 'continue if you have next steps' variants are excluded regardless of suffix."""
+    variants = [
+        "Continue if you have next steps.",
+        "Continue if you have next steps, or stop.",
+        "continue if you have next steps or ask for clarification if unsure.",
+        "CONTINUE IF YOU HAVE NEXT STEPS, otherwise ask.",
+    ]
+    for text in variants:
+        trace = {
+            "events": [
+                {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": text}},
+                {"seq": 1, "kind": "assistant", "payload": {"text": "response"}},
+            ],
+        }
+        assert extract_pairs(trace, "ci") == [], f"Should skip: {text!r}"
+
+
+def test_real_task_prompts_not_filtered() -> None:
+    """Substantive user prompts are never filtered by the continuation heuristic."""
+    real_tasks = [
+        "Continue the refactor in utils.py",
+        "Add a clarification note to the README",
+        "Proceed with caution and explain each step",
+        "Keep going with the migration but ask me before touching the DB",
+    ]
+    for text in real_tasks:
+        trace = {
+            "events": [
+                {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": text}},
+                {"seq": 1, "kind": "assistant", "payload": {"text": "Done."}},
+            ],
+        }
+        out = extract_pairs(trace, "rt")
+        assert len(out) == 1, f"Real task prompt must not be filtered: {text!r}"
+
+
+def test_pocket_tasks_workflow_excludes_continuation() -> None:
+    """3-prompt pocket-tasks workflow produces 3 extracted pairs, not 4."""
+    control_prompt = (
+        "Continue if you have next steps, or stop and ask for clarification"
+        " if you are unsure how to proceed."
+    )
+    trace = {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "t0", "payload": {"text": "Task one: add tests"}},
+            {"seq": 1, "kind": "assistant", "payload": {"text": "Added tests."}},
+            {"seq": 2, "kind": "user", "ts": "t1", "payload": {"text": control_prompt}},
+            {"seq": 3, "kind": "assistant", "payload": {"text": "Moving on."}},
+            {"seq": 4, "kind": "user", "ts": "t2", "payload": {"text": "Task two: fix lint"}},
+            {"seq": 5, "kind": "assistant", "payload": {"text": "Fixed."}},
+            {"seq": 6, "kind": "user", "ts": "t3", "payload": {"text": control_prompt}},
+            {"seq": 7, "kind": "assistant", "payload": {"text": "Done."}},
+            {"seq": 8, "kind": "user", "ts": "t4", "payload": {"text": "Task three: update docs"}},
+            {"seq": 9, "kind": "assistant", "payload": {"text": "Docs updated."}},
+        ],
+    }
+    out = extract_pairs(trace, "pt")
+    assert len(out) == 3, f"Expected 3 task prompts, got {len(out)}: {[p['prompt'] for p in out]}"
+    assert out[0]["prompt"] == "Task one: add tests"
+    assert out[1]["prompt"] == "Task two: fix lint"
+    assert out[2]["prompt"] == "Task three: update docs"
+
+
 def test_empty_assistant_parts_excluded_from_concat() -> None:
     trace = {
         "events": [

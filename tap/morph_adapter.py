@@ -91,9 +91,16 @@ _FILE_EDIT_KINDS = frozenset({"file_edit"})
 _TOOL_CALL_KINDS = frozenset({"tool_call", "tool_result", "tool_output"})
 _ERROR_KINDS = frozenset({"error", "diagnostic"})
 
+# Matches short bare continuation phrases (exact) and longer agent-control
+# workflow prompts that start with a continuation directive followed by an
+# "or clarify" fallback.  The DOTALL flag lets .* span newlines so multi-line
+# orchestration messages are also caught.
 _CONTINUE_RE = re.compile(
-    r"^(continue|go ahead|keep going|proceed|continue if you have next steps)\.?$",
-    re.IGNORECASE,
+    r"^(?:"
+    r"(?:continue|go ahead|keep going|proceed)\.?"   # short exact phrases
+    r"|continue if you have next steps.*"             # agent-control prefix + any suffix
+    r")$",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
