@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from typing import Any
 
 import click
+from dotenv import find_dotenv, load_dotenv
 
+from tap import __version__
 from tap.file_context import enrich_pairs_with_file_context
 from tap.morph_adapter import CollectResult, MorphClient
 from tap.prompt_filter import (
@@ -38,6 +41,72 @@ def _get_client() -> MorphClient:
     return _MORPH_CLIENT
 
 
+F = Callable[..., Any]
+
+
+def _stack(*decorators: Callable[[F], F]) -> Callable[[F], F]:
+    """Return a decorator that applies the given decorators bottom-up.
+
+    Click options register bottom-up on the wrapped function, so the call
+    order here matches the visual top-to-bottom order in command code.
+    """
+
+    def wrap(func: F) -> F:
+        for dec in reversed(decorators):
+            func = dec(func)
+        return func
+
+    return wrap
+
+
+common_debug_option = click.option(
+    "--debug",
+    is_flag=True,
+    help="Enable DEBUG logging (default: INFO).",
+)
+
+common_time_window_options = _stack(
+    click.option(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "Include traces with first-event time on or after WHEN "
+            "(ISO or relative, e.g. 7d, 24h)."
+        ),
+    ),
+    click.option(
+        "--until",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "Include traces with first-event time on or before WHEN "
+            "(ISO or relative)."
+        ),
+    ),
+)
+
+common_prompt_filter_options = _stack(
+    click.option(
+        "--min-length",
+        default=50,
+        show_default=True,
+        type=click.IntRange(min=0),
+        help="Minimum stripped prompt length (shorter prompts are excluded).",
+    ),
+    click.option(
+        "--skip-patterns",
+        "skip_patterns_csv",
+        default="commit,push,format,lint",
+        show_default=True,
+        help=(
+            "Comma-separated substrings; prompts containing any "
+            '(case-insensitive) are excluded. Use "" to disable.'
+        ),
+    ),
+)
+
+
 def _parse_since_until(
     since: str | None, until: str | None
 ) -> tuple[Any, Any] | None:
@@ -64,6 +133,7 @@ def _parse_since_until(
 
 
 @click.group()
+@click.version_option(__version__, "--version", "-V", prog_name="tap")
 @click.option(
     "--workspace",
     default=None,
@@ -75,6 +145,15 @@ def _parse_since_until(
 )
 def cli(workspace: str | None) -> None:
     """tap — read Morph runs/traces for downstream eval tooling."""
+    # Load a local .env so users can put OPENAI_API_KEY=... in a file
+    # instead of exporting it in every shell.  ``override=False`` keeps
+    # an already-exported env var winning over .env.  ``usecwd=True``
+    # resolves from the invoking shell's cwd rather than from the
+    # installed tap package directory — that is what users expect when
+    # they run ``tap extract`` from their project root.
+    dotenv_path = find_dotenv(usecwd=True)
+    if dotenv_path:
+        load_dotenv(dotenv_path, override=False)
     global _MORPH_CLIENT
     _MORPH_CLIENT = MorphClient(workspace=workspace)
 
@@ -134,43 +213,18 @@ def cli(workspace: str | None) -> None:
     type=click.Path(dir_okay=False, path_type=str),
     help="Write generated promptfoo YAML to this path. Not required with --preview.",
 )
-@click.option(
-    "--debug",
-    is_flag=True,
-    help="Enable DEBUG logging (default: INFO).",
-)
-@click.option(
-    "--since",
-    default=None,
-    metavar="WHEN",
-    help="Include traces with first-event time on or after WHEN (ISO or relative, e.g. 7d, 24h).",
-)
-@click.option(
-    "--until",
-    default=None,
-    metavar="WHEN",
-    help="Include traces with first-event time on or before WHEN (ISO or relative).",
-)
-@click.option(
-    "--min-length",
-    default=50,
-    show_default=True,
-    type=click.IntRange(min=0),
-    help="Minimum stripped prompt length (shorter prompts are excluded).",
-)
+@common_debug_option
+@common_time_window_options
+@common_prompt_filter_options
 @click.option(
     "--include-patterns",
     "include_patterns_values",
     multiple=True,
     default=(),
-    help="Include only prompts containing these substrings (case-insensitive). Repeat flag or pass comma-separated values.",
-)
-@click.option(
-    "--skip-patterns",
-    "skip_patterns_csv",
-    default="commit,push,format,lint",
-    show_default=True,
-    help='Comma-separated substrings; prompts containing any (case-insensitive) are excluded. Use "" to disable.',
+    help=(
+        "Include only prompts containing these substrings "
+        "(case-insensitive). Repeat flag or pass comma-separated values."
+    ),
 )
 @click.option(
     "--max-prompts",
@@ -227,6 +281,79 @@ def cli(workspace: str | None) -> None:
         "tool outputs, prior assistant reasoning, and errors."
     ),
 )
+@click.option(
+    "--replay-target",
+    type=click.Choice(["text_only", "tool_agent"], case_sensitive=False),
+    default="text_only",
+    show_default=True,
+    help=(
+        "How to render agentic replay prompts. "
+        "'text_only' (default) is correct for a plain chat-completion "
+        "provider: turns are classified per artifact type and prompts "
+        "carry an explicit required output format. "
+        "'tool_agent' is the legacy full-session render reserved for "
+        "future tool-using evaluators."
+    ),
+)
+@click.option(
+    "--include-create-code",
+    is_flag=True,
+    default=False,
+    help=(
+        "Include CREATE_CODE turns in text-only replay evals. Default "
+        "is off because whole-file creation is far less faithful and "
+        "harder to judge fairly than modify/fix diff turns — a text-"
+        "only model has to reconstruct a multi-file layout from one "
+        "prompt with no tooling. Enable this only for a create-code-"
+        "focused benchmark."
+    ),
+)
+@click.option(
+    "--fix-bug-output-mode",
+    type=click.Choice(
+        ["auto", "function_only", "unified_diff"], case_sensitive=False
+    ),
+    default="auto",
+    show_default=True,
+    help=(
+        "Output contract for FIX_BUG artifact text-only replay tests. "
+        "'auto' (default) picks 'function_only' for tiny localized "
+        "single-function repairs and 'unified_diff' otherwise."
+    ),
+)
+@click.option(
+    "--modify-code-output-mode",
+    type=click.Choice(
+        ["auto", "function_only", "unified_diff"], case_sensitive=False
+    ),
+    default="auto",
+    show_default=True,
+    help=(
+        "Output contract for MODIFY_CODE artifact text-only replay "
+        "tests. Same choices as --fix-bug-output-mode."
+    ),
+)
+@click.option(
+    "--llm-refine-rubrics/--no-llm-refine-rubrics",
+    "llm_refine_rubrics",
+    default=True,
+    show_default=True,
+    help=(
+        "Rewrite each deterministic rubric with an OpenAI model so "
+        "PASS/FAIL conditions are code-aware (requires OPENAI_API_KEY "
+        "from .env or the environment). Disable with "
+        "--no-llm-refine-rubrics for fully deterministic output."
+    ),
+)
+@click.option(
+    "--llm-refine-model",
+    default=None,
+    metavar="MODEL",
+    help=(
+        "Model used for rubric refinement (default: gpt-5.4). Ignored "
+        "when --no-llm-refine-rubrics is passed."
+    ),
+)
 def extract(
     provider_specs: tuple[str, ...],
     ollama_models: tuple[str, ...],
@@ -249,6 +376,12 @@ def extract(
     max_context_files: int,
     require_diff_output: bool,
     replay_mode: str,
+    replay_target: str,
+    include_create_code: bool,
+    fix_bug_output_mode: str,
+    modify_code_output_mode: str,
+    llm_refine_rubrics: bool,
+    llm_refine_model: str | None,
 ) -> None:
     """List runs, fetch traces, extract pairs, and write a promptfoo config YAML."""
     configure_tap_logging(debug=debug)
@@ -281,7 +414,7 @@ def extract(
         raise SystemExit(1)
 
     provider_dicts: list[dict[str, Any] | str] = []
-    judge_provider_dict: dict[str, Any] | None = None
+    judge_provider_id: str | None = None
     if not preview:
         for spec in provider_specs:
             try:
@@ -301,7 +434,7 @@ def extract(
                 raise SystemExit(1) from e
         if judge_provider is not None:
             try:
-                judge_provider_dict = build_judge_provider(
+                judge_provider_id = build_judge_provider(
                     provider=judge_provider,
                     model=judge_model,
                     api_key_env_var=judge_api_key_env,
@@ -332,7 +465,9 @@ def extract(
     run_hashes = result.run_hashes
     traces_loaded = result.traces_loaded
     skipped_runs = result.skipped_runs
-    skipped_traces = result.skipped_traces
+    skipped_traces_date = result.skipped_traces_date_filter
+    skipped_traces_fetch = result.skipped_traces_fetch_parse
+    traces_without_pairs = result.traces_without_pairs
     runs_with_trace = result.runs_with_trace
     traces_after_date_filter = result.traces_after_date_filter
     all_pairs = result.pairs
@@ -416,7 +551,9 @@ def extract(
             f"{len(final_pairs)} pair(s) after filters "
             f"({pf_stats.total} extracted before prompt filters), "
             f"{skipped_runs} run(s) skipped, "
-            f"{skipped_traces} trace fetch/parse skip(s). "
+            f"{skipped_traces_date} trace(s) outside date window, "
+            f"{skipped_traces_fetch} trace fetch/parse failure(s), "
+            f"{traces_without_pairs} trace(s) with no extractable pair. "
             f"(preview only; no file written)",
             err=True,
         )
@@ -425,10 +562,16 @@ def extract(
     yaml_text = generate_promptfoo_config(
         final_pairs,
         provider_dicts,
-        judge_provider=judge_provider_dict,
+        judge_provider=judge_provider_id,
         diff_aware=include_file_context,
         patch_mode=require_diff_output,
         replay_mode=replay_mode,
+        replay_target=replay_target.lower(),
+        include_create_code=include_create_code,
+        fix_bug_output_mode=fix_bug_output_mode.lower(),
+        modify_code_output_mode=modify_code_output_mode.lower(),
+        llm_refine_rubrics=llm_refine_rubrics,
+        llm_refine_model=llm_refine_model,
     )
     try:
         write_output(output_path, yaml_text)
@@ -449,10 +592,11 @@ def extract(
     click.echo(
         f"Wrote {output_path} ({len(provider_dicts)} provider(s), {len(final_pairs)} test(s))."
     )
-    if judge_provider_dict is not None:
+    if judge_provider_id is not None:
         click.echo(
             "Judge mode enabled: llm-rubric assertions use "
-            f"`{judge_provider_dict['id']}` with `${{{judge_api_key_env}}}`."
+            f"`{judge_provider_id}`. Export `${{{judge_api_key_env}}}` "
+            "before running `promptfoo eval`."
         )
     click.echo(
         f"Summary: {len(run_hashes)} run(s) listed, "
@@ -461,43 +605,17 @@ def extract(
         f"{len(final_pairs)} pair(s) in output "
         f"({pf_stats.total} extracted before prompt filters), "
         f"{skipped_runs} run(s) skipped, "
-        f"{skipped_traces} trace fetch/parse skip(s).",
+        f"{skipped_traces_date} trace(s) outside date window, "
+        f"{skipped_traces_fetch} trace fetch/parse failure(s), "
+        f"{traces_without_pairs} trace(s) with no extractable pair.",
         err=True,
     )
 
 
 @cli.command("summary")
-@click.option(
-    "--debug",
-    is_flag=True,
-    help="Enable DEBUG logging (default: INFO).",
-)
-@click.option(
-    "--since",
-    default=None,
-    metavar="WHEN",
-    help="Include traces with first-event time on or after WHEN (ISO or relative, e.g. 7d, 24h).",
-)
-@click.option(
-    "--until",
-    default=None,
-    metavar="WHEN",
-    help="Include traces with first-event time on or before WHEN (ISO or relative).",
-)
-@click.option(
-    "--min-length",
-    default=50,
-    show_default=True,
-    type=click.IntRange(min=0),
-    help="Minimum stripped prompt length (shorter prompts are excluded).",
-)
-@click.option(
-    "--skip-patterns",
-    "skip_patterns_csv",
-    default="commit,push,format,lint",
-    show_default=True,
-    help='Comma-separated substrings; prompts containing any (case-insensitive) are excluded. Use "" to disable.',
-)
+@common_debug_option
+@common_time_window_options
+@common_prompt_filter_options
 @click.option(
     "--top",
     "top_n",

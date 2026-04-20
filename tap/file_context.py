@@ -132,7 +132,7 @@ def read_files_from_workspace(
         except (OSError, ValueError):
             continue
 
-        if not str(resolved).startswith(str(ws)):
+        if not resolved.is_relative_to(ws):
             logger.debug("event=file_context_skip path=%s reason=outside_workspace", rel_path)
             continue
 

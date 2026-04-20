@@ -271,6 +271,24 @@ def test_read_files_rejects_path_traversal(tmp_path) -> None:
     assert result == []
 
 
+def test_read_files_rejects_sibling_prefix_directory(tmp_path) -> None:
+    """Regression: a sibling directory whose name starts with the workspace
+    name must not be treated as inside the workspace.
+
+    Previously ``read_files_from_workspace`` compared paths with
+    ``str.startswith``, which would accept ``/tmp/ws-evil/f.py`` as
+    "inside" ``/tmp/ws`` because the string prefix matched.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    evil = tmp_path / "ws-evil"
+    evil.mkdir()
+    (evil / "secret.py").write_text("pwned", encoding="utf-8")
+
+    result = read_files_from_workspace(["../ws-evil/secret.py"], str(ws))
+    assert result == []
+
+
 def test_read_files_skips_directories(tmp_path) -> None:
     (tmp_path / "subdir").mkdir()
     result = read_files_from_workspace(["subdir"], str(tmp_path))

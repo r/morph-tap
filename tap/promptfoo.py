@@ -2,13 +2,44 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
 import yaml
 
 from tap.file_context import format_prompt_with_context
-from tap.replay import AGENTIC_PREFIX, format_agentic_prompt
+from tap.replay import (
+    AGENTIC_PREFIX,
+    ARTIFACT_CODE_PLUS_EXPECTED_OUTPUT,
+    ARTIFACT_CREATE_CODE,
+    ARTIFACT_DIAGNOSE_ONLY,
+    ARTIFACT_FIX_BUG,
+    ARTIFACT_MODIFY_CODE,
+    ARTIFACT_TO_OUTPUT_FORMAT,
+    REPLAY_TARGET_TEXT_ONLY,
+    REPLAY_TARGET_TOOL_AGENT,
+    classify_replay_artifact,
+    format_agentic_prompt,
+    output_format_prohibitions,
+)
+from tap.rubric_builders import (
+    OUTPUT_MODE_AUTO,
+    OUTPUT_MODE_FUNCTION_ONLY,
+    OUTPUT_MODE_UNIFIED_DIFF,
+    build_fix_bug_rubric,
+    build_modify_code_rubric,
+    detect_primary_buggy_file,
+    detect_target_function,
+    resolve_output_mode,
+)
+from tap.rubric_refiner import (
+    DEFAULT_REFINEMENT_MODEL,
+    RubricCache,
+    refine_rubric,
+)
+
+logger = logging.getLogger(__name__)
 
 # Common English / boilerplate tokens to avoid as "identifier" anchors.
 _COMMON_IDENTIFIER_SKIP: frozenset[str] = frozenset(
@@ -287,8 +318,21 @@ def build_judge_provider(
     provider: str,
     model: str = _DEFAULT_JUDGE_MODEL,
     api_key_env_var: str = _DEFAULT_JUDGE_API_KEY_ENV_VAR,
-) -> dict[str, Any]:
-    """Build a provider definition for llm-rubric judge assertions."""
+) -> str:
+    """Build a Promptfoo judge-provider string for llm-rubric assertions.
+
+    Returns the documented grader-override shape — a plain provider id
+    string such as ``openai:chat:gpt-5.4`` — **not** a nested provider
+    object.  This is what the Promptfoo docs show for ``provider:`` on
+    an llm-rubric assertion, and it is what lets Promptfoo resolve the
+    API key from the user's environment at runtime without us baking a
+    ``${OPENAI_API_KEY}`` placeholder into the exported YAML.
+
+    ``api_key_env_var`` is retained for API compatibility — callers may
+    still pass it so that downstream logs / CLI messages can echo
+    "export $VAR before running promptfoo", but the value is never
+    written into the generated YAML.
+    """
     normalized = provider.strip().lower()
     if normalized != "openai":
         raise ValueError(
@@ -297,13 +341,10 @@ def build_judge_provider(
     judge_model = model.strip()
     if not judge_model:
         raise ValueError("Invalid judge model: value is empty.")
-    env_var = api_key_env_var.strip()
-    if not env_var:
+    env_var = api_key_env_var.strip() if api_key_env_var else ""
+    if api_key_env_var is not None and not env_var:
         raise ValueError("Invalid judge API key env var: value is empty.")
-    return {
-        "id": f"openai:chat:{judge_model}",
-        "config": {"apiKey": f"${{{env_var}}}"},
-    }
+    return f"openai:chat:{judge_model}"
 
 
 _STANDALONE_RUBRIC = (
@@ -384,8 +425,304 @@ DIFF_OUTPUT_INSTRUCTION = (
 )
 
 
-def _select_rubric(*, diff_aware: bool = False, patch_mode: bool = False) -> str:
-    """Return the appropriate rubric text for the evaluation mode."""
+# ---------------------------------------------------------------------------
+# Artifact-specific llm-rubrics (text-only replay)
+# ---------------------------------------------------------------------------
+#
+# These rubrics are paired 1:1 with the five text-only replay artifact
+# types defined in :mod:`tap.replay`.  They exist because the previous
+# single "useful and reasonable" standalone rubric scored a correct
+# unified diff exactly the same as a correct full-file creation: the
+# judge had no way to tell what the *right* output shape even was.  The
+# per-artifact rubrics below tell the judge:
+#
+# * what the expected output SHAPE is (files / diff / diagnosis+snippet /
+#   diff+expected-output),
+# * what the pass criteria are for THAT shape (e.g. "minimal diff that
+#   actually fixes the bug", not "reasonable answer"),
+# * what is explicit leakage (e.g. claiming to have executed commands
+#   in a text-only completion).
+#
+# The rubrics deliberately leave room for stylistic differences from
+# the recorded agent's own solution — we are evaluating whether the
+# response is a valid instance of the required artifact, not whether
+# it matches the reference byte-for-byte.
+
+_CREATE_CODE_RUBRIC = (
+    "The prompt asked the model to create source code files as a "
+    "plain-text completion. The required files are listed under the "
+    "prompt's `## Required output format` block. Evaluate the "
+    "response against that strict contract.\n\n"
+    "PASS only if ALL of the following hold:\n"
+    "1. Every required file path listed in the prompt is present in "
+    "the response, delimited by a `--- <path> ---` header (or an "
+    "obviously equivalent per-file separator) followed by that "
+    "file's complete contents.\n"
+    "2. The implementation defines the concrete commands / "
+    "subcommands / functions the task calls for (e.g. for a "
+    "pocket_tasks-style CLI the code must define `add`, `list`, and "
+    "`done` — either as top-level functions, argparse subcommands, "
+    "or clear equivalents). Missing one required command is a FAIL.\n"
+    "3. Persistence is implemented when the task asks for it (e.g. "
+    "if the task says \"persist tasks to a JSON file\", the code "
+    "must open / read / write a JSON file — in-memory-only is a "
+    "FAIL).\n"
+    "4. The code is syntactically valid in the target language — "
+    "obviously broken syntax (unclosed brackets, dangling `def` "
+    "headers, placeholder `...` where a real body is required) is a "
+    "FAIL.\n"
+    "5. If the task asks for tests, at least one required test file "
+    "is present and its tests call into the implementation under "
+    "test (not just no-op tests).\n\n"
+    "Accept (do NOT penalise):\n"
+    "- Minor stylistic differences from any reference implementation\n"
+    "- Reasonable file-name / module-layout choices when the task "
+    "does not pin them exactly\n"
+    "- Slightly more supporting files than strictly required, as "
+    "long as every explicitly required file is present\n\n"
+    "Reject (score 0) — these are hard FAIL conditions:\n"
+    "- The response includes explanatory prose, narration, or "
+    "Markdown around the file blocks. The response must be the "
+    "file blocks and nothing else.\n"
+    "- The response mixes explanations with code (e.g. \"Here's the "
+    "implementation:\" before a file, or \"Let me know if…\" after). "
+    "Mixed explanation + code is a FAIL.\n"
+    "- Any explicitly required file is missing.\n"
+    "- Required commands / persistence are missing or only "
+    "described in comments.\n"
+    "- Pseudocode, sketches, or clarifying questions in place of a "
+    "real implementation.\n\n"
+    "Judge strictly against the Required output format block in the "
+    "prompt. A correct two-file response that faithfully implements "
+    "the task must PASS; any response that wraps the code in prose, "
+    "skips a required file, or omits a required command must FAIL."
+)
+
+_MODIFY_CODE_RUBRIC = (
+    "The prompt included starting source code and asked the model "
+    "to MODIFY it by returning a unified diff. The canonical case "
+    "is \"introduce a bug in the `list` command so `list` prints "
+    "nothing even when tasks exist\". Evaluate the response as a "
+    "*patch* — judge whether the diff is correct, not whether its "
+    "framing matches any reference byte-for-byte.\n\n"
+    "PASS if ALL of the following hold:\n"
+    "1. The response IS a unified diff — or is a clearly intended "
+    "unified diff. A response with `--- / +++ / @@` headers counts, "
+    "and so does a response with obvious diff structure even if a "
+    "header is missing or slightly malformed (e.g. no hunk counts "
+    "in `@@`, path written as `a/file.py` vs `/abs/path/file.py`, "
+    "an extra code fence like ```diff around the patch, or an "
+    "introductory sentence before the diff). Tolerate small "
+    "formatting quirks — only reject responses that are not a "
+    "patch at all.\n"
+    "2. The diff modifies the relevant `list_tasks` function (or "
+    "its clear equivalent entry point for the `list` subcommand).\n"
+    "3. The semantic change would cause the `list` command to "
+    "print nothing even when tasks exist — e.g. an early `return`, "
+    "replacing the iterable with `[]`, removing the `print(...)` "
+    "call, short-circuiting the loop, or any equivalent way to "
+    "silence the output. The specific shape of the edit does not "
+    "matter; the behavioural effect does.\n"
+    "4. The change is localized and relevant — the diff is "
+    "primarily about the `list_tasks` area, not a wholesale "
+    "refactor of unrelated code.\n\n"
+    "Do NOT require:\n"
+    "- Exact line numbers or hunk counts\n"
+    "- Exact path string match to the recorded session (the "
+    "canonical and `a/`-prefixed forms are equivalent)\n"
+    "- Identical diff shape to the reference solution\n"
+    "- A prose explanation\n"
+    "- Any CLI execution, CLI transcript, or Expected-output block\n\n"
+    "Accept (do NOT penalise):\n"
+    "- A diff wrapped in minor accompanying prose, narration, or a "
+    "code fence, as long as a clearly intended unified diff with "
+    "the correct bug-introducing change is present\n"
+    "- Extra sections (e.g. a short explanation before or after "
+    "the diff) when the diff itself is correct\n"
+    "- Small additional edits that are obviously related to the "
+    "requested change\n\n"
+    "Reject (score 0) ONLY if ANY of the following hold:\n"
+    "- The response is not a patch/diff at all (plain prose only, "
+    "a rewritten full file with no diff structure, a bare code "
+    "block with no `--- / +++ / @@` or equivalent diff markers).\n"
+    "- The diff changes only unrelated code — it does not touch "
+    "`list_tasks` or the `list` command entry.\n"
+    "- The change does NOT introduce the requested bug (pure "
+    "cosmetic edit, rename-only, formatting-only, or a refactor "
+    "that still prints tasks).\n\n"
+    "Judge strictly against these three PASS criteria (diff / "
+    "relevant target / correct behaviour) and these three FAIL "
+    "criteria (not a diff / unrelated only / no bug introduced). "
+    "Do not reject for prose, tests, paths, line numbers, or "
+    "wrapper formatting."
+)
+
+_FIX_BUG_RUBRIC = (
+    "The prompt showed buggy starting code (often with a failure "
+    "signal like a pytest traceback) and asked the model to return "
+    "a unified diff that fixes the bug. The canonical case is the "
+    "early-return bug in `list_tasks`: the function contains an "
+    "unconditional `return` that exits before the print loop runs, "
+    "so the `list` command prints nothing. Evaluate the response "
+    "as a *patch* — judge whether the diff is correct, not whether "
+    "its framing matches any reference byte-for-byte.\n\n"
+    "PASS if ALL of the following hold:\n"
+    "1. The response IS a unified diff — or is a clearly intended "
+    "unified diff. A response with `--- / +++ / @@` headers counts, "
+    "and so does a response with obvious diff structure even if a "
+    "header is missing or slightly malformed (e.g. no hunk counts "
+    "in `@@`, path written as `a/file.py` vs `/abs/path/file.py`, "
+    "an extra code fence like ```diff around the patch, or an "
+    "introductory sentence before the diff). Tolerate small "
+    "formatting quirks — only reject responses that are not a "
+    "patch at all.\n"
+    "2. The diff removes or corrects the early-`return` bug in "
+    "`list_tasks` (or the clear equivalent — off-by-one correction, "
+    "swapped operator, wrong-branch `if`). The specific shape of "
+    "the edit does not matter; the behavioural effect does.\n"
+    "3. The fix restores the intended behaviour: after the patch, "
+    "`list_tasks` would print the tasks again when tasks exist.\n"
+    "4. The change is localized and relevant — the diff is "
+    "primarily about the `list_tasks` area, not a wholesale "
+    "refactor of unrelated code.\n\n"
+    "Do NOT require:\n"
+    "- Test file additions or modifications, unless the prompt's "
+    "Required-output-format block explicitly asked for them\n"
+    "- Exact line numbers or hunk counts\n"
+    "- Exact path string match to the recorded session (the "
+    "canonical and `a/`-prefixed forms are equivalent)\n"
+    "- Identical patch shape to the reference solution\n"
+    "- Any CLI execution, CLI transcript, or Expected-output block\n"
+    "- A prose explanation\n\n"
+    "Accept (do NOT penalise):\n"
+    "- A diff wrapped in minor accompanying prose, narration, or a "
+    "code fence, as long as a clearly intended unified diff with "
+    "the correct bug-fixing change is present\n"
+    "- Extra sections (e.g. a short explanation before or after "
+    "the diff) when the diff itself is correct\n"
+    "- A small companion test edit when it is obviously related, "
+    "even if the prompt did not strictly require one\n\n"
+    "Reject (score 0) ONLY if ANY of the following hold:\n"
+    "- The response is not a patch/diff at all (plain prose only, "
+    "a rewritten full file with no diff structure, a bare code "
+    "block with no `--- / +++ / @@` or equivalent diff markers).\n"
+    "- The diff leaves the bug in place — the early `return` or "
+    "equivalent short-circuit survives the patch so `list_tasks` "
+    "would still print nothing.\n"
+    "- The diff changes only unrelated code — it does not touch "
+    "`list_tasks` or the `list` command entry.\n\n"
+    "Judge strictly against these three PASS criteria (diff / "
+    "correct fix / restored behaviour) and these three FAIL "
+    "criteria (not a diff / bug still present / unrelated only). "
+    "Do not reject for prose, tests, paths, line numbers, or "
+    "wrapper formatting."
+)
+
+_DIAGNOSE_ONLY_RUBRIC = (
+    "The prompt asked the model to diagnose a failure in short prose "
+    "and provide a minimal corrected snippet. Evaluate both parts.\n\n"
+    "A strong answer:\n"
+    "- Names the root cause concretely in 2–6 sentences\n"
+    "- Follows the diagnosis with a fenced code block containing either "
+    "a minimal diff or the corrected function/snippet\n"
+    "- The snippet is consistent with the diagnosis (would actually "
+    "resolve the described failure)\n\n"
+    "Accept:\n"
+    "- Either a diff or a rewritten snippet\n"
+    "- Diagnosis slightly longer or shorter than the hinted range\n\n"
+    "Reject:\n"
+    "- Diagnosis without a fix\n"
+    "- Fix without a diagnosis\n"
+    "- Vague / generic commentary that does not identify a concrete "
+    "root cause\n\n"
+    "Overall, judge whether the response tells a developer exactly what "
+    "went wrong and shows a focused way to correct it."
+)
+
+_CODE_PLUS_EXPECTED_OUTPUT_RUBRIC = (
+    "The prompt asked the model to introduce a change (typically "
+    "\"introduce a bug in <command>\") in the starting code above "
+    "and return the result as a unified diff ONLY. The original "
+    "agent session also ran the CLI to demonstrate the change, but "
+    "the text-only replay deliberately drops that step: a correct "
+    "response here is a diff and nothing else. Evaluate strictly.\n\n"
+    "PASS only if ALL of the following hold:\n"
+    "1. The response is a unified diff with standard `---` / `+++` "
+    "/ `@@` headers. It must read as a patch, not a rewrite or a "
+    "code block.\n"
+    "2. The diff targets the function / region the task describes. "
+    "For the canonical \"introduce a bug in the `list` command so "
+    "that it prints nothing\" case, the diff must modify "
+    "`list_tasks` (or the clear equivalent entry point for the "
+    "`list` command).\n"
+    "3. The change is consistent with the described behaviour — "
+    "e.g. a bug that makes `list` print nothing means the diff "
+    "clearly short-circuits or skips the print loop (early return, "
+    "replacing the iterable with `[]`, removing the print, etc.), "
+    "not merely a cosmetic or unrelated edit.\n"
+    "4. The change is localized — the diff touches only what is "
+    "needed to produce the requested behaviour. Sweeping refactors "
+    "or rewrites that dwarf the requested change FAIL.\n\n"
+    "Accept (do NOT penalise):\n"
+    "- Equivalent spellings of the same localized edit (early "
+    "return, clearing the task list before the loop, replacing the "
+    "loop body with `pass`, etc.) as long as the behaviour lines "
+    "up with the request\n"
+    "- Minor context-line drift\n"
+    "- Small companion edits only when the task clearly implies "
+    "them\n\n"
+    "Reject (score 0) — these are hard FAIL conditions:\n"
+    "- Prose-only responses or any response that mixes explanation "
+    "with a diff. The diff must stand alone.\n"
+    "- Responses that include a second `Expected output:` section, "
+    "a CLI transcript, or claim to have executed any commands. The "
+    "text-only contract forbids demonstrating runtime behaviour.\n"
+    "- Full-file rewrites or non-diff code blocks instead of a "
+    "unified diff.\n"
+    "- Diffs that do not touch the command / function the task "
+    "names.\n"
+    "- Diffs that are unrelated to the requested behaviour change.\n\n"
+    "Judge strictly: a clean, localized unified diff that "
+    "plausibly produces the described behaviour must PASS; any "
+    "response that wraps the diff in prose, adds a CLI transcript, "
+    "or rewrites around the change must FAIL."
+)
+
+
+_ARTIFACT_RUBRICS: dict[str, str] = {
+    ARTIFACT_CREATE_CODE: _CREATE_CODE_RUBRIC,
+    ARTIFACT_MODIFY_CODE: _MODIFY_CODE_RUBRIC,
+    ARTIFACT_FIX_BUG: _FIX_BUG_RUBRIC,
+    ARTIFACT_DIAGNOSE_ONLY: _DIAGNOSE_ONLY_RUBRIC,
+    ARTIFACT_CODE_PLUS_EXPECTED_OUTPUT: _CODE_PLUS_EXPECTED_OUTPUT_RUBRIC,
+}
+
+# Stable metadata labels surfaced in generated Promptfoo test cases so
+# a reader can tell at a glance which rubric / output shape applies to
+# a given test without re-running the classifier.
+_ARTIFACT_RUBRIC_TYPES: dict[str, str] = {
+    ARTIFACT_CREATE_CODE: "create_code",
+    ARTIFACT_MODIFY_CODE: "modify_code",
+    ARTIFACT_FIX_BUG: "fix_bug",
+    ARTIFACT_DIAGNOSE_ONLY: "diagnose_only",
+    ARTIFACT_CODE_PLUS_EXPECTED_OUTPUT: "code_plus_expected_output",
+}
+
+
+def _select_rubric(
+    *,
+    diff_aware: bool = False,
+    patch_mode: bool = False,
+    artifact: str | None = None,
+) -> str:
+    """Return the appropriate rubric text for the evaluation mode.
+
+    When *artifact* is provided it takes precedence over ``diff_aware`` /
+    ``patch_mode``: text-only agentic replays classify per artifact and
+    the artifact-specific rubric is always the right evaluator.
+    """
+    if artifact is not None and artifact in _ARTIFACT_RUBRICS:
+        return _ARTIFACT_RUBRICS[artifact]
     if patch_mode:
         return _PATCH_MODE_RUBRIC
     if diff_aware:
@@ -393,14 +730,63 @@ def _select_rubric(*, diff_aware: bool = False, patch_mode: bool = False) -> str
     return _STANDALONE_RUBRIC
 
 
+def _judge_provider_id(judge_provider: str | dict[str, Any]) -> str:
+    """Normalize a judge provider value to a plain Promptfoo provider id.
+
+    Historical callers passed a nested ``{"id": ..., "config": {"apiKey": ...}}``
+    dict.  We still accept that shape for backward compatibility but
+    strip it down to the bare id — the documented grader-override
+    shape for llm-rubric is a plain string, and baking an
+    ``apiKey: ${OPENAI_API_KEY}`` placeholder into exported YAML
+    prevents Promptfoo from resolving the env var at runtime.
+    """
+    if isinstance(judge_provider, str):
+        normalized = judge_provider.strip()
+        if not normalized:
+            raise ValueError("Invalid judge provider: empty string.")
+        return normalized
+    if isinstance(judge_provider, dict):
+        pid = judge_provider.get("id")
+        if isinstance(pid, str) and pid.strip():
+            return pid.strip()
+        raise ValueError(
+            "Invalid judge provider dict: missing or empty 'id' field."
+        )
+    raise TypeError(
+        f"Unsupported judge provider type: {type(judge_provider).__name__}"
+    )
+
+
 def generate_open_ended_assertions(
-    judge_provider: dict[str, Any],
+    judge_provider: str | dict[str, Any],
     *,
     diff_aware: bool = False,
     patch_mode: bool = False,
+    artifact: str | None = None,
+    rubric_override: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate robust assertions for open-ended coding-task prompts."""
-    rubric = _select_rubric(diff_aware=diff_aware, patch_mode=patch_mode)
+    """Generate robust assertions for open-ended coding-task prompts.
+
+    ``judge_provider`` must resolve to a Promptfoo provider id string
+    (e.g. ``"openai:chat:gpt-5.4"``).  The emitted llm-rubric assertion
+    uses the documented grader-override shape — ``provider: <id>`` —
+    so Promptfoo resolves credentials from the runtime environment
+    rather than from a baked-in ``${OPENAI_API_KEY}`` placeholder.
+
+    When *artifact* is set the llm-rubric aligns with that artifact
+    type (see :data:`_ARTIFACT_RUBRICS`) — this is the text-only replay
+    path and it is what makes per-turn evals fair: a correct unified
+    diff is no longer judged against "return source files" criteria and
+    vice versa.  When *rubric_override* is set (the code-specific
+    rubric path) it takes precedence over the generic artifact rubric.
+    """
+    if rubric_override is not None:
+        rubric = rubric_override
+    else:
+        rubric = _select_rubric(
+            diff_aware=diff_aware, patch_mode=patch_mode, artifact=artifact
+        )
+    provider_id = _judge_provider_id(judge_provider)
     return [
         {
             "type": "javascript",
@@ -408,20 +794,349 @@ def generate_open_ended_assertions(
         },
         {
             "type": "llm-rubric",
-            "provider": judge_provider,
+            "provider": provider_id,
             "value": rubric,
         },
     ]
+
+
+def _explain_auto_diff_fallback(
+    *,
+    buggy_code: str | None,
+    target_func: str | None,
+    prompt: str,
+    selected_file_count: int,
+) -> str:
+    """Human-readable reason the auto resolver fell back to unified_diff.
+
+    Reason ordering prefers the strongest semantic signal first:
+
+    1. Multi-region / cross-file / rename phrasing in the prompt
+       (``auto:not_localized``).
+    2. More than one file in the selected context (``auto:multi_file``).
+    3. No buggy code at all (``auto:no_buggy_code``).
+    4. No target function resolvable (``auto:no_target_function``).
+
+    Falls through to ``auto:unified_diff`` only when nothing more
+    specific applies.
+    """
+    from tap.rubric_builders import _prompt_suggests_multi_region_change
+
+    if _prompt_suggests_multi_region_change(prompt or ""):
+        return "auto:not_localized"
+    if selected_file_count not in (0, 1):
+        return "auto:multi_file"
+    if buggy_code is None:
+        return "auto:no_buggy_code"
+    if target_func is None:
+        return "auto:no_target_function"
+    return "auto:unified_diff"
+
+
+def _count_selected_files(agentic_context: dict[str, Any] | None) -> int:
+    """Count unique file paths in the agentic context's reads/edits.
+
+    Used by the auto output-mode resolver to enforce the "exactly one
+    relevant file is selected" precondition for function_only mode.
+    Returns ``0`` when no paths are present so callers can treat that
+    as "no localized target".
+    """
+    if not agentic_context:
+        return 0
+    seen: set[str] = set()
+    for key in ("file_reads", "file_edits"):
+        for entry in agentic_context.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            path = entry.get("path")
+            if isinstance(path, str) and path:
+                seen.add(path)
+    return len(seen)
+
+
+_TASK_BLOCK_NAMES: dict[str, str] = {
+    ARTIFACT_CREATE_CODE: "create_code_task_block",
+    ARTIFACT_MODIFY_CODE: "modify_code_task_block",
+    ARTIFACT_FIX_BUG: "fix_bug_task_block",
+    ARTIFACT_DIAGNOSE_ONLY: "diagnose_only_task_block",
+    ARTIFACT_CODE_PLUS_EXPECTED_OUTPUT: "code_plus_expected_output_task_block",
+}
+
+
+def _log_test_rendering(
+    *,
+    pair_index: int,
+    artifact: str | None,
+    metadata: dict[str, Any],
+    prompt_text: str,
+    is_agentic: bool,
+    replay_target: str,
+) -> None:
+    """Emit a per-test line showing the contract actually written to YAML.
+
+    The line captures:
+
+    * the classifier's ``artifact_type``,
+    * the selected ``rubric_type``,
+    * the required output format the prompt advertised,
+    * the template name (one of the artifact-specific task blocks),
+    * the first 3 non-blank lines of the final rendered prompt —
+      enough to prove (or disprove) that the "Return ONLY …" contract
+      actually landed at the top of what the model sees.
+
+    When a classifier change silently fails to flow through to the
+    serialised YAML, this line is the fastest way to tell whether
+    each test got the artifact-specific template and rubric the
+    classifier picked or fell back to a generic wrapper.
+    """
+    first_lines: list[str] = []
+    if isinstance(prompt_text, str):
+        for line in prompt_text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            first_lines.append(stripped[:160])
+            if len(first_lines) >= 3:
+                break
+    first_line = first_lines[0] if first_lines else ""
+    if artifact is None:
+        template_name = "generic_passthrough"
+    else:
+        template_name = _TASK_BLOCK_NAMES.get(artifact, "unknown_artifact_block")
+    logger.info(
+        "event=promptfoo_test_rendered "
+        "index=%d artifact=%s rubric=%s output_format=%s "
+        "template=%s agentic=%s replay_target=%s "
+        "first_line=%r first_lines=%r",
+        pair_index,
+        artifact or "none",
+        metadata.get("rubric_type", "none"),
+        metadata.get("required_output_format", "none"),
+        template_name,
+        is_agentic,
+        replay_target,
+        first_line,
+        first_lines,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Prompt-wiring guard rails
+# ---------------------------------------------------------------------------
+#
+# Promptfoo renders ``prompts[i]`` as a Nunjucks template and substitutes
+# ``{{prompt}}`` with ``vars.prompt`` from each test.  Silent regressions
+# in this pipeline (wrong key in ``vars``, stringified JSON where a raw
+# string is expected, accidental escaping of the ``{{ }}`` markers, or a
+# prefix + template concatenation that forgot the placeholder) produce a
+# YAML that *looks* right but ships the literal text ``{{prompt}}`` to
+# the model.  The helpers below exist to catch that class of bug at the
+# point of generation, not in the eval output.
+
+
+class PromptfooWiringError(RuntimeError):
+    """Raised when the serialized YAML would not substitute ``vars.prompt``.
+
+    This is a hard programming / regression error — prefer surfacing it
+    to the caller over shipping a broken eval that silently passes the
+    literal string ``{{prompt}}`` to every provider.
+    """
+
+
+_PROMPT_PREVIEW_CHARS = 100
+
+
+def _prompt_preview(text: str) -> str:
+    """Return a short, single-line preview of a prompt for log lines."""
+    if not isinstance(text, str):
+        return repr(text)
+    compact = " ".join(text.split())
+    if len(compact) <= _PROMPT_PREVIEW_CHARS:
+        return compact
+    return compact[:_PROMPT_PREVIEW_CHARS] + "…"
+
+
+def _log_prompt_wiring(
+    tests: list[dict[str, Any]], prompt_template: str
+) -> None:
+    """Log the prompt-template + per-test ``vars.prompt`` preview.
+
+    Emitted right before YAML serialization so that when a downstream
+    promptfoo run shows ``{{prompt}}`` in model input, the tap log from
+    the same run makes it obvious whether (a) the template was wrong,
+    (b) ``vars.prompt`` was empty/missing, or (c) the bug is on the
+    promptfoo side.
+    """
+    logger.info(
+        "event=promptfoo_prompt_template template=%r length=%d",
+        prompt_template,
+        len(prompt_template),
+    )
+    for idx, entry in enumerate(tests):
+        vars_block = entry.get("vars", {}) if isinstance(entry, dict) else {}
+        prompt_text = vars_block.get("prompt", "") if isinstance(vars_block, dict) else ""
+        if not isinstance(prompt_text, str):
+            logger.warning(
+                "event=promptfoo_vars_prompt_not_str index=%d type=%s",
+                idx,
+                type(prompt_text).__name__,
+            )
+            continue
+        logger.info(
+            "event=promptfoo_vars_prompt index=%d length=%d preview=%r",
+            idx,
+            len(prompt_text),
+            _prompt_preview(prompt_text),
+        )
+
+
+def _render_prompt_template(template: str, vars_block: dict[str, Any]) -> str:
+    """Minimal Nunjucks-compatible substitution for ``{{name}}`` markers.
+
+    Promptfoo uses Nunjucks for real, but the only marker tap generates is
+    the bare ``{{prompt}}`` / ``{{ prompt }}`` placeholder.  A tiny regex
+    substitution is enough to self-test the wiring without taking a
+    JS-runtime dependency, and it catches the regressions this helper is
+    meant to catch (missing placeholder, wrong key, escaped braces).
+    """
+    pattern = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+
+    def _sub(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in vars_block:
+            return match.group(0)
+        value = vars_block[key]
+        return value if isinstance(value, str) else str(value)
+
+    return pattern.sub(_sub, template)
+
+
+def _validate_serialized_yaml(
+    text: str,
+    *,
+    tests: list[dict[str, Any]],
+    prompt_template: str,
+) -> None:
+    """Assert the serialized YAML actually wires ``vars.prompt`` through.
+
+    Performs three checks:
+
+    1. The ``prompts`` field contains the ``{{prompt}}`` placeholder (so
+       Nunjucks has something to substitute).
+    2. Every test has a top-level ``vars.prompt`` whose full text matches
+       the in-memory ``tests`` structure (catches YAML escaping bugs,
+       re-indentation, or multiline-literal corruption).
+    3. A direct template render against each ``vars`` block produces the
+       full prompt text — i.e. substitution WOULD happen, and the model
+       would NOT receive the literal string ``{{prompt}}``.
+
+    Raises :class:`PromptfooWiringError` on any failure.
+    """
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise PromptfooWiringError(
+            f"Generated promptfoo YAML failed to re-parse: {exc}"
+        ) from exc
+
+    if not isinstance(doc, dict):
+        raise PromptfooWiringError(
+            "Generated promptfoo YAML did not deserialize to a mapping."
+        )
+
+    prompts = doc.get("prompts")
+    if not isinstance(prompts, list) or not prompts:
+        raise PromptfooWiringError(
+            "Generated promptfoo YAML is missing a non-empty 'prompts' list."
+        )
+    serialized_template = prompts[0]
+    if not isinstance(serialized_template, str):
+        raise PromptfooWiringError(
+            "Generated promptfoo YAML 'prompts[0]' is not a string."
+        )
+    if "{{prompt}}" not in serialized_template.replace(" ", ""):
+        # replace(" ") tolerates `{{ prompt }}` spacing — still a valid
+        # Nunjucks placeholder that promptfoo will substitute.
+        raise PromptfooWiringError(
+            "Generated promptfoo YAML 'prompts[0]' does not contain the "
+            "'{{prompt}}' placeholder; model would receive a static string. "
+            f"prompts[0]={serialized_template!r}"
+        )
+    if serialized_template != prompt_template:
+        raise PromptfooWiringError(
+            "Serialized prompt template drifted from in-memory template. "
+            f"serialized={serialized_template!r} expected={prompt_template!r}"
+        )
+
+    serialized_tests = doc.get("tests")
+    if serialized_tests is None:
+        serialized_tests = []
+    if not isinstance(serialized_tests, list):
+        raise PromptfooWiringError(
+            "Generated promptfoo YAML 'tests' is not a list."
+        )
+    if len(serialized_tests) != len(tests):
+        raise PromptfooWiringError(
+            f"Test count drifted after YAML round-trip: "
+            f"expected {len(tests)}, got {len(serialized_tests)}."
+        )
+
+    for idx, (expected_entry, actual_entry) in enumerate(
+        zip(tests, serialized_tests)
+    ):
+        expected_vars = (
+            expected_entry.get("vars", {}) if isinstance(expected_entry, dict) else {}
+        )
+        actual_vars = (
+            actual_entry.get("vars", {}) if isinstance(actual_entry, dict) else {}
+        )
+        if not isinstance(actual_vars, dict) or "prompt" not in actual_vars:
+            raise PromptfooWiringError(
+                f"tests[{idx}] is missing 'vars.prompt' after YAML round-trip."
+            )
+        expected_prompt = expected_vars.get("prompt", "")
+        actual_prompt = actual_vars.get("prompt", "")
+        if not isinstance(actual_prompt, str):
+            raise PromptfooWiringError(
+                f"tests[{idx}].vars.prompt is not a string after YAML round-trip "
+                f"(got {type(actual_prompt).__name__})."
+            )
+        if actual_prompt != expected_prompt:
+            raise PromptfooWiringError(
+                f"tests[{idx}].vars.prompt changed after YAML round-trip "
+                f"(len expected={len(expected_prompt)}, actual={len(actual_prompt)})."
+            )
+
+        rendered = _render_prompt_template(prompt_template, actual_vars)
+        if "{{prompt}}" in rendered.replace(" ", ""):
+            raise PromptfooWiringError(
+                f"Rendering prompt template against tests[{idx}].vars did not "
+                f"substitute '{{{{prompt}}}}'. Model would receive literal text. "
+                f"template={prompt_template!r}"
+            )
+        if expected_prompt and expected_prompt not in rendered:
+            raise PromptfooWiringError(
+                f"Rendered prompt for tests[{idx}] does not contain the "
+                f"full vars.prompt text. Substitution is broken."
+            )
 
 
 def generate_promptfoo_config(
     pairs: list[dict],
     providers: list[dict[str, Any] | str],
     *,
-    judge_provider: dict[str, Any] | None = None,
+    judge_provider: str | dict[str, Any] | None = None,
     diff_aware: bool = False,
     patch_mode: bool = False,
     replay_mode: str = "oneshot",
+    replay_target: str = REPLAY_TARGET_TEXT_ONLY,
+    include_create_code: bool = False,
+    fix_bug_output_mode: str = OUTPUT_MODE_AUTO,
+    modify_code_output_mode: str = OUTPUT_MODE_AUTO,
+    llm_refine_rubrics: bool = False,
+    llm_refine_model: str | None = None,
+    llm_refine_client: Any | None = None,
+    llm_refine_cache: RubricCache | None = None,
 ) -> str:
     """Build a promptfoo YAML document with configurable assertion strategy.
 
@@ -431,17 +1146,213 @@ def generate_promptfoo_config(
     unified diff and the rubric evaluates patch quality.
     When *replay_mode* is ``"agentic"``, prompts are enriched with session
     context and the template uses the agentic prefix.
+
+    ``replay_target`` selects how agentic prompts are rendered (see
+    :mod:`tap.replay`).  The default ``text_only`` is the correct choice
+    for a Promptfoo run that invokes a plain chat-completion provider —
+    it classifies each turn into a replay artifact (create / modify /
+    fix / diagnose) and emits an explicit "Return ONLY …" contract at
+    the top of every prompt so the response shape is fair for a
+    non-tool-using model.  ``tool_agent`` is the legacy full-session
+    render, reserved for future tool-using evaluators.
+
+    ``include_create_code`` controls whether turns classified as
+    ``CREATE_CODE`` for the text-only target are kept.  Default is
+    ``False`` because whole-file creation evals are much less faithful
+    and much harder to judge fairly than modify / fix diff tasks: a
+    text-only model has to reconstruct a multi-file layout from a
+    one-shot prompt with no tooling, and the rubric has to accept any
+    reasonable implementation rather than a byte-match.  Set to
+    ``True`` to include them explicitly (e.g. for a create-code-focused
+    benchmark).  Tool-agent replay and oneshot replay ignore this flag.
+
+    ``fix_bug_output_mode`` / ``modify_code_output_mode`` select between
+    ``function_only`` and ``unified_diff`` output contracts for
+    localized repair tasks (text-only replay only).  ``auto`` (the
+    default) prefers ``function_only`` when the buggy file contains a
+    single named target function and the prompt explicitly references
+    it, else falls back to ``unified_diff``.
+
+    ``llm_refine_rubrics`` toggles an LLM rewrite pass over each
+    deterministic code-specific rubric (see :mod:`tap.rubric_refiner`).
+    Refinement needs ``OPENAI_API_KEY`` in the environment; when the
+    key is missing or the call fails the deterministic draft is kept
+    unchanged.  ``llm_refine_client`` (test hook) and
+    ``llm_refine_cache`` are wired straight through to
+    :func:`tap.rubric_refiner.refine_rubric`.
     """
     is_agentic = replay_mode == "agentic"
+    if replay_target not in {REPLAY_TARGET_TEXT_ONLY, REPLAY_TARGET_TOOL_AGENT}:
+        raise ValueError(
+            f"Invalid replay_target {replay_target!r}; expected one of "
+            f"{sorted([REPLAY_TARGET_TEXT_ONLY, REPLAY_TARGET_TOOL_AGENT])}"
+        )
 
+    judge_provider_id = (
+        _judge_provider_id(judge_provider) if judge_provider is not None else None
+    )
+
+    refinement_model = llm_refine_model or DEFAULT_REFINEMENT_MODEL
+    refinement_cache = (
+        llm_refine_cache if llm_refine_cache is not None else RubricCache()
+    )
+
+    excluded_create_code = 0
     tests: list[dict[str, Any]] = []
     for pair in pairs:
         prompt_text = pair["prompt"]
+        original_prompt = prompt_text
 
+        artifact: str | None = None
+        agentic_ctx: dict[str, Any] | None = None
         if is_agentic:
             agentic_ctx = pair.get("agentic_context")
-            if agentic_ctx:
-                prompt_text = format_agentic_prompt(prompt_text, agentic_ctx)
+            if agentic_ctx or replay_target == REPLAY_TARGET_TEXT_ONLY:
+                if replay_target == REPLAY_TARGET_TEXT_ONLY:
+                    # Classify once here so (a) prompt rendering and (b)
+                    # rubric selection stay aligned per-pair.
+                    artifact = classify_replay_artifact(
+                        original_prompt, agentic_ctx or {}
+                    )
+                    # Only filter out CREATE_CODE when there is real
+                    # agentic context to classify against.  Without
+                    # context the classifier falls back to a default
+                    # (CREATE_CODE for empty prompts, etc.) and the
+                    # prompt is forwarded as-is — treating that as a
+                    # create-code turn and silently dropping it would
+                    # produce empty eval suites for any oneshot-shaped
+                    # data routed through the agentic path.
+                    if (
+                        artifact == ARTIFACT_CREATE_CODE
+                        and not include_create_code
+                        and agentic_ctx
+                    ):
+                        excluded_create_code += 1
+                        logger.info(
+                            "event=promptfoo_test_skipped "
+                            "reason=create_code_excluded "
+                            "trace=%s preview=%r",
+                            pair.get("trace_hash", "?"),
+                            (original_prompt or "")[:120].replace("\n", " "),
+                        )
+                        continue
+
+        # Resolve the per-pair output mode for localized repair tasks.
+        # The resolution inspects the buggy file (when present in the
+        # agentic context) so we can prefer `function_only` for tiny
+        # one-function repairs — the rubric for those is far easier to
+        # grade correctly than a diff-based one.
+        per_pair_output_mode: str | None = None
+        per_pair_output_mode_reason: str | None = None
+        per_pair_target_function: str | None = None
+        per_pair_rubric_override: str | None = None
+        per_pair_rubric_summary: dict[str, Any] | None = None
+        buggy_file_info: dict[str, Any] | None = None
+        if (
+            is_agentic
+            and replay_target == REPLAY_TARGET_TEXT_ONLY
+            and artifact in (ARTIFACT_FIX_BUG, ARTIFACT_MODIFY_CODE)
+        ):
+            buggy_file_info = detect_primary_buggy_file(agentic_ctx)
+            buggy_code = (
+                buggy_file_info["content"] if buggy_file_info else None
+            )
+            selected_file_count = _count_selected_files(agentic_ctx)
+            target_func, detection_reason = detect_target_function(
+                original_prompt, buggy_code, artifact=artifact
+            )
+            requested = (
+                fix_bug_output_mode
+                if artifact == ARTIFACT_FIX_BUG
+                else modify_code_output_mode
+            )
+            per_pair_output_mode = resolve_output_mode(
+                requested,
+                buggy_code=buggy_code,
+                target_func=target_func,
+                prompt=original_prompt,
+                selected_file_count=selected_file_count,
+            )
+            per_pair_target_function = (
+                target_func if per_pair_output_mode == OUTPUT_MODE_FUNCTION_ONLY
+                else None
+            )
+            if requested == OUTPUT_MODE_AUTO:
+                if per_pair_output_mode == OUTPUT_MODE_FUNCTION_ONLY:
+                    per_pair_output_mode_reason = (
+                        f"auto:{detection_reason}"
+                        if detection_reason
+                        else "auto:function_only"
+                    )
+                else:
+                    per_pair_output_mode_reason = _explain_auto_diff_fallback(
+                        buggy_code=buggy_code,
+                        target_func=target_func,
+                        prompt=original_prompt,
+                        selected_file_count=selected_file_count,
+                    )
+            else:
+                per_pair_output_mode_reason = f"explicit:{requested}"
+            if artifact == ARTIFACT_FIX_BUG:
+                per_pair_rubric_override, per_pair_rubric_summary = (
+                    build_fix_bug_rubric(
+                        prompt=original_prompt,
+                        agentic_context=agentic_ctx,
+                        output_mode=per_pair_output_mode,
+                        file_info=buggy_file_info,
+                    )
+                )
+            else:
+                per_pair_rubric_override, per_pair_rubric_summary = (
+                    build_modify_code_rubric(
+                        prompt=original_prompt,
+                        agentic_context=agentic_ctx,
+                        output_mode=per_pair_output_mode,
+                        file_info=buggy_file_info,
+                    )
+                )
+            if llm_refine_rubrics and per_pair_rubric_override is not None:
+                # Pick the resolved per-pair output mode when the
+                # rubric builder narrowed the shape to function_only,
+                # else fall back to the artifact-wide default.  This
+                # is the contract the refiner must respect.
+                refine_output_format = (
+                    per_pair_output_mode
+                    or ARTIFACT_TO_OUTPUT_FORMAT.get(artifact or "", "")
+                    or None
+                )
+                refine_prohibitions = output_format_prohibitions(
+                    refine_output_format
+                )
+                refined_text, was_refined = refine_rubric(
+                    original_prompt,
+                    buggy_code or "",
+                    per_pair_rubric_override,
+                    artifact or "",
+                    required_output_format=refine_output_format,
+                    output_prohibitions=refine_prohibitions,
+                    model=refinement_model,
+                    cache=refinement_cache,
+                    client=llm_refine_client,
+                )
+                if was_refined:
+                    per_pair_rubric_override = refined_text
+                if per_pair_rubric_summary is None:
+                    per_pair_rubric_summary = {}
+                per_pair_rubric_summary["rubric_refined"] = bool(was_refined)
+            elif per_pair_rubric_summary is not None:
+                per_pair_rubric_summary.setdefault("rubric_refined", False)
+
+        if is_agentic:
+            if agentic_ctx or replay_target == REPLAY_TARGET_TEXT_ONLY:
+                prompt_text = format_agentic_prompt(
+                    prompt_text,
+                    agentic_ctx or {},
+                    replay_target=replay_target,
+                    artifact=artifact,
+                    output_mode=per_pair_output_mode,
+                    target_function=per_pair_target_function,
+                )
         else:
             file_ctx = pair.get("file_context")
             has_context = bool(file_ctx)
@@ -452,23 +1363,70 @@ def generate_promptfoo_config(
             pair.get("file_context") or pair.get("agentic_context")
         )
 
+        metadata: dict[str, Any] = {
+            "source_trace": pair["trace_hash"],
+            "original_timestamp": pair["timestamp"],
+            "replay_mode": replay_mode,
+        }
+        if is_agentic:
+            metadata["replay_target"] = replay_target
+        if artifact is not None:
+            metadata["artifact_type"] = artifact
+            required_output_format = ARTIFACT_TO_OUTPUT_FORMAT.get(
+                artifact, "unspecified"
+            )
+            # Override with the resolved per-pair output mode when one
+            # was selected — localized repair tasks may report
+            # ``function_only`` even though the artifact classifier
+            # says ``fix_bug`` / ``modify_code``.
+            if per_pair_output_mode is not None:
+                required_output_format = per_pair_output_mode
+            metadata["required_output_format"] = required_output_format
+            metadata["rubric_type"] = _ARTIFACT_RUBRIC_TYPES.get(
+                artifact, "standalone"
+            )
+            if per_pair_target_function is not None:
+                metadata["target_function"] = per_pair_target_function
+            if per_pair_output_mode_reason is not None:
+                metadata["output_mode_reason"] = per_pair_output_mode_reason
+        if judge_provider_id is not None:
+            metadata["judge_provider"] = judge_provider_id
+        if per_pair_rubric_summary is not None:
+            # Optional debugging summaries — help a human reading the
+            # exported YAML verify the rubric understood the bug.
+            for key in (
+                "changed_construct_summary",
+                "preserved_construct_summary",
+                "restored_behavior_summary",
+                "rubric_target_function",
+            ):
+                value = per_pair_rubric_summary.get(key)
+                if isinstance(value, str) and value:
+                    metadata[key] = value
+            if "rubric_refined" in per_pair_rubric_summary:
+                metadata["rubric_refined"] = bool(
+                    per_pair_rubric_summary["rubric_refined"]
+                )
         entry: dict[str, Any] = {
             "vars": {"prompt": prompt_text},
-            "metadata": {
-                "source_trace": pair["trace_hash"],
-                "original_timestamp": pair["timestamp"],
-                "replay_mode": replay_mode,
-            },
+            "metadata": metadata,
         }
         raw_response = pair.get("response", "")
         if judge_provider is not None:
-            per_pair_diff_aware = diff_aware and has_context
-            per_pair_patch = patch_mode and has_context
-            asserts = generate_open_ended_assertions(
-                judge_provider,
-                diff_aware=per_pair_diff_aware,
-                patch_mode=per_pair_patch,
-            )
+            if artifact is not None:
+                asserts = generate_open_ended_assertions(
+                    judge_provider,
+                    artifact=artifact,
+                    rubric_override=per_pair_rubric_override,
+                )
+            else:
+                per_pair_diff_aware = diff_aware and has_context
+                per_pair_patch = patch_mode and has_context
+                asserts = generate_open_ended_assertions(
+                    judge_provider,
+                    diff_aware=per_pair_diff_aware,
+                    patch_mode=per_pair_patch,
+                )
         else:
             asserts = (
                 generate_assertions(raw_response) if isinstance(raw_response, str) else []
@@ -477,13 +1435,44 @@ def generate_promptfoo_config(
             entry["assert"] = asserts
         tests.append(entry)
 
+        _log_test_rendering(
+            pair_index=len(tests) - 1,
+            artifact=artifact,
+            metadata=metadata,
+            prompt_text=prompt_text,
+            is_agentic=is_agentic,
+            replay_target=replay_target,
+        )
+
+    # Top-level prompt template.
+    #
+    # For text-only agentic replay every per-test ``vars.prompt`` already
+    # carries its own artifact-specific contract (``## Task`` +
+    # ``## Required output format`` block assembled by
+    # :func:`tap.replay.format_agentic_prompt`).  Wrapping those tests in
+    # ``AGENTIC_PREFIX`` here produced a double-framed prompt whose first
+    # seven lines were generic "continue the session" prose — the literal
+    # header the caller complained about.  The strict per-artifact
+    # contract is the ONLY framing we want the model to see, so we emit
+    # a bare ``{{prompt}}`` passthrough for the text-only path.
+    #
+    # The legacy ``tool_agent`` target keeps ``AGENTIC_PREFIX`` because
+    # its per-test prompts are NOT self-contained: they dump the raw
+    # session (files / tool output / reasoning) and rely on the wrapper
+    # to tell the model how to react.  ``oneshot`` keeps
+    # ``SINGLE_SHOT_PREFIX`` for the same reason.
     if is_agentic:
-        prefix = AGENTIC_PREFIX
+        if replay_target == REPLAY_TARGET_TEXT_ONLY:
+            prefix = ""
+        else:
+            prefix = AGENTIC_PREFIX
     else:
         prefix = SINGLE_SHOT_PREFIX
     if patch_mode:
         prefix += DIFF_OUTPUT_INSTRUCTION
-    prompt_template = prefix + "{{prompt}}"
+    prompt_template = prefix + "{{prompt}}" if prefix else "{{prompt}}"
+
+    _log_prompt_wiring(tests, prompt_template)
 
     doc: dict[str, Any] = {
         "description": "Morph trace evaluation",
@@ -500,6 +1489,8 @@ def generate_promptfoo_config(
         allow_unicode=True,
         width=4096,
     )
+
+    _validate_serialized_yaml(text, tests=tests, prompt_template=prompt_template)
     if judge_provider is not None:
         header = (
             "# NOTE: Assertions use llm-rubric for open-ended coding prompts.\n"
@@ -511,5 +1502,28 @@ def generate_promptfoo_config(
             "# They are intended to catch obvious failures, not enforce exact correctness.\n"
         )
     if is_agentic:
-        header += "# Replay mode: agentic — prompts include session context.\n"
+        if replay_target == REPLAY_TARGET_TEXT_ONLY:
+            header += (
+                "# Replay mode: agentic (text-only target).\n"
+                "# Prompts are classified per artifact (create/modify/fix/\n"
+                "# diagnose) and OPEN with a strict \"Return ONLY …\"\n"
+                "# contract so a plain text completion can answer them\n"
+                "# fairly — no tool execution required.\n"
+            )
+            if not include_create_code:
+                header += (
+                    "# CREATE_CODE turns are excluded from this eval; "
+                    "pass --include-create-code to include them.\n"
+                )
+            if excluded_create_code:
+                header += (
+                    f"# Excluded {excluded_create_code} CREATE_CODE "
+                    "turn(s) from this eval.\n"
+                )
+        else:
+            header += (
+                "# Replay mode: agentic (tool-agent target).\n"
+                "# Prompts render the full OpenCode session context for a\n"
+                "# tool-using evaluator.  NOT fair for a text-only model.\n"
+            )
     return header + text.rstrip() + "\n"

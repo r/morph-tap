@@ -13,6 +13,11 @@ import click
 
 logger = logging.getLogger(__name__)
 
+# Default wall-clock timeout for external subprocesses (chiefly the `morph`
+# CLI).  Real traces can be large, but five minutes is long enough for any
+# realistic single-run fetch while still bounding pathological hangs.
+DEFAULT_COMMAND_TIMEOUT_SECS = 300.0
+
 
 def configure_tap_logging(*, debug: bool) -> None:
     """Attach a stderr handler to the ``tap`` logger (idempotent; updates level)."""
@@ -33,6 +38,7 @@ def run_command(
     *,
     env: dict[str, str] | None = None,
     cwd: str | None = None,
+    timeout: float | None = DEFAULT_COMMAND_TIMEOUT_SECS,
 ) -> str | None:
     """Run a command; return stdout on success, or None on failure (stderr printed)."""
     run_env = None
@@ -47,6 +53,7 @@ def run_command(
             text=True,
             env=run_env,
             cwd=cwd,
+            timeout=timeout,
         )
     except FileNotFoundError:
         logger.warning(
@@ -56,6 +63,18 @@ def run_command(
         )
         click.echo(
             "Error: 'morph' executable not found. Is the Morph CLI installed and on your PATH?",
+            err=True,
+        )
+        return None
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            "event=morph_command_failed reason=timeout timeout_secs=%s cmd=%s cwd=%s",
+            timeout,
+            " ".join(cmd),
+            cwd,
+        )
+        click.echo(
+            f"Warning: command timed out after {timeout:.0f}s: {' '.join(cmd)}",
             err=True,
         )
         return None

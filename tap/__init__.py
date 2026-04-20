@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__version__ = "0.1.0"
+
 from tap.extract import extract_pairs
 from tap.file_context import (
     enrich_pairs_with_file_context,
@@ -12,6 +14,7 @@ from tap.file_context import (
 from tap.morph_adapter import CollectResult, MorphClient, Turn
 from tap.promptfoo import (
     DIFF_OUTPUT_INSTRUCTION,
+    PromptfooWiringError,
     build_judge_provider,
     build_ollama_provider,
     generate_promptfoo_config,
@@ -28,6 +31,7 @@ __all__ = [
     "CollectResult",
     "DIFF_OUTPUT_INSTRUCTION",
     "MorphClient",
+    "PromptfooWiringError",
     "Turn",
     "build_judge_provider",
     "build_ollama_provider",

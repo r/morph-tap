@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from typing import Any, TextIO
 
+from tap.replay import summarize_agentic_context
+
 PREVIEW_HEADER = "--- Prompt ---"
 PREVIEW_BODY_MAX_CHARS = 200
 
@@ -17,8 +19,20 @@ def _truncate_prompt_body(text: str, max_chars: int = PREVIEW_BODY_MAX_CHARS) ->
 
 
 def format_preview(pair: dict[str, Any]) -> str:
-    """
-    One preview block: header, trace, time, length, blank line, truncated body.
+    """One preview block for a pair.
+
+    Format:
+        --- Prompt ---
+        Trace: ...
+        Time: ...
+        Length: N chars
+        [Mode: agentic]        (only if agentic context present)
+        [Files: ...]           (only if present)
+        [Tool output: ...]     (only if present)
+        [Errors: ...]          (only if present)
+        [Recent context: ...]  (only if present)
+
+        <truncated body>
     """
     trace = pair.get("trace_hash", "")
     if not isinstance(trace, str):
@@ -31,15 +45,20 @@ def format_preview(pair: dict[str, Any]) -> str:
         prompt = ""
     length = len(prompt)
     body = _truncate_prompt_body(prompt)
-    parts = [
+
+    parts: list[str] = [
         PREVIEW_HEADER,
         f"Trace: {trace}",
         f"Time: {ts}",
         f"Length: {length} chars",
-        "",
-        body,
-        "",
     ]
+
+    agentic_ctx = pair.get("agentic_context")
+    if isinstance(agentic_ctx, dict) and agentic_ctx:
+        parts.append("Mode: agentic")
+        parts.extend(summarize_agentic_context(agentic_ctx))
+
+    parts.extend(["", body, ""])
     return "\n".join(parts)
 
 

@@ -92,6 +92,46 @@ def test_extract_requires_provider_without_preview() -> None:
     assert "provider" in result.output.lower()
 
 
+def test_format_preview_shows_agentic_sections() -> None:
+    pair = {
+        "prompt": "Build CLI",
+        "trace_hash": "t",
+        "timestamp": "",
+        "agentic_context": {
+            "file_reads": [{"path": "src/a.py", "content": "x = 1"}],
+            "tool_outputs": ["Tool call: bash(pytest) — Run tests"],
+            "errors": ["SyntaxError: unexpected EOF"],
+            "reasoning": ["I will plan first"],
+        },
+    }
+    text = format_preview(pair)
+    assert "Mode: agentic" in text
+    assert "Files:" in text and "src/a.py" in text
+    assert "Tool output:" in text and "pytest" in text
+    assert "Errors:" in text and "SyntaxError" in text
+    assert "Recent context:" in text
+
+
+def test_format_preview_no_agentic_section_for_oneshot() -> None:
+    pair = {"prompt": "p", "trace_hash": "t", "timestamp": ""}
+    text = format_preview(pair)
+    assert "Mode: agentic" not in text
+    assert "Files:" not in text
+
+
+def test_oneshot_vs_agentic_preview_differ() -> None:
+    base = {"prompt": "Build CLI", "trace_hash": "t", "timestamp": ""}
+    oneshot_text = format_preview(dict(base))
+    agentic_pair = dict(base)
+    agentic_pair["agentic_context"] = {
+        "file_reads": [{"path": "m.py", "content": "code"}],
+        "tool_outputs": ["Tool call: bash(ls)"],
+    }
+    agentic_text = format_preview(agentic_pair)
+    assert oneshot_text != agentic_text
+    assert len(agentic_text) > len(oneshot_text)
+
+
 def test_extract_requires_output_without_preview() -> None:
     result = CliRunner().invoke(
         cli,

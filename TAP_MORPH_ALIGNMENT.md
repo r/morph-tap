@@ -43,6 +43,8 @@ These modules delegate to `morph_adapter` but preserve old import paths:
 | `morph_adapter` | Morph CLI interaction, trace parsing, normalized types |
 | `cli` | Click CLI commands (`extract`, `summary`) |
 | `promptfoo` | YAML generation, assertion strategies, provider parsing |
+| `rubric_builders` | Deterministic, AST-driven code-specific rubric construction |
+| `rubric_refiner` | LLM rewrite of deterministic rubrics, with on-disk cache |
 | `prompt_filter` | Length and substring-based prompt filtering |
 | `prompt_normalize` | Whitespace normalization, deduplication |
 | `sampling` | Deterministic random subsampling |

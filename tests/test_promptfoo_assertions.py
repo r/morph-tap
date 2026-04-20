@@ -154,16 +154,33 @@ def test_parse_provider_typed_openai_model() -> None:
     assert p == {"id": "openai:chat:gpt-5.4"}
 
 
-def test_build_judge_provider_openai_uses_env_var_api_key() -> None:
+def test_build_judge_provider_returns_string_provider_id() -> None:
+    """build_judge_provider returns the documented grader-override
+    shape — a plain provider id string — not a nested dict with an
+    apiKey placeholder.  This is what the Promptfoo docs show for
+    `provider:` on an llm-rubric assertion."""
     p = build_judge_provider(
         provider="openai",
         model="gpt-5.4",
         api_key_env_var="OPENAI_API_KEY",
     )
-    assert p == {
-        "id": "openai:chat:gpt-5.4",
-        "config": {"apiKey": "${OPENAI_API_KEY}"},
-    }
+    assert p == "openai:chat:gpt-5.4"
+
+
+def test_build_judge_provider_does_not_embed_apikey_placeholder() -> None:
+    """The api_key_env_var argument must NOT be interpolated into the
+    return value — Promptfoo resolves the env var at runtime.
+    Baking ``${OPENAI_API_KEY}`` into the YAML was the documented
+    failure mode in the user-reported bug."""
+    p = build_judge_provider(
+        provider="openai",
+        model="gpt-5.4",
+        api_key_env_var="OPENAI_API_KEY",
+    )
+    assert isinstance(p, str)
+    assert "OPENAI_API_KEY" not in p
+    assert "apiKey" not in p
+    assert "${" not in p
 
 
 def test_generate_open_ended_assertions_contains_llm_rubric() -> None:
@@ -171,7 +188,8 @@ def test_generate_open_ended_assertions_contains_llm_rubric() -> None:
     assertions = generate_open_ended_assertions(judge)
     assert assertions[0] == {"type": "javascript", "value": "output.trim().length >= 200"}
     assert assertions[1]["type"] == "llm-rubric"
-    assert assertions[1]["provider"]["id"] == "openai:chat:gpt-5.4"
+    # Documented grader-override shape is a plain provider string.
+    assert assertions[1]["provider"] == "openai:chat:gpt-5.4"
     rubric = assertions[1]["value"]
     assert "Overall, judge based on usefulness and correctness, not perfection." in rubric
     assert "Score high only when" not in rubric
@@ -200,9 +218,12 @@ def test_generate_promptfoo_config_judge_mode_uses_llm_rubric_assertions() -> No
         "value": "output.trim().length >= 200",
     }
     assert doc["tests"][0]["assert"][1]["type"] == "llm-rubric"
-    assert doc["tests"][0]["assert"][1]["provider"]["config"]["apiKey"] == (
-        "${OPENAI_API_KEY}"
-    )
+    # llm-rubric grader override must be a plain provider id string,
+    # NOT a nested dict with an ${OPENAI_API_KEY} placeholder.
+    assert doc["tests"][0]["assert"][1]["provider"] == "openai:chat:gpt-5.4"
+    # The exported YAML must not bake the env-var placeholder in at all.
+    assert "${OPENAI_API_KEY}" not in y
+    assert "apiKey" not in y
 
 
 def test_single_shot_prefix_applied_to_prompt_template() -> None:
@@ -290,8 +311,10 @@ def test_ollama_provider_with_judge_and_prefix_no_sk_local() -> None:
     assert template.endswith("{{prompt}}")
 
     judge_in_yaml = doc["tests"][0]["assert"][1]["provider"]
-    assert judge_in_yaml["id"] == "openai:chat:gpt-5.4"
-    assert judge_in_yaml["config"]["apiKey"] == "${OPENAI_API_KEY}"
+    # Plain-string grader override (no nested dict, no embedded apiKey).
+    assert judge_in_yaml == "openai:chat:gpt-5.4"
+    assert "${OPENAI_API_KEY}" not in y
+    assert "apiKey" not in y
 
     assert doc["tests"][0]["vars"]["prompt"] == pairs[0]["prompt"]
 

@@ -706,14 +706,182 @@ def test_generate_promptfoo_config_multiline_prompt_roundtrips_yaml() -> None:
     assert "not in yaml" not in y
 
 
+def test_generate_promptfoo_config_wires_prompt_variable_through() -> None:
+    """Regression guard: promptfoo must substitute ``{{prompt}}`` with ``vars.prompt``.
+
+    Reproduces the reported failure where eval output showed the literal
+    string ``{{prompt}}`` being sent to the model.  The YAML this module
+    emits must (a) declare ``{{prompt}}`` in its prompt template, (b) put
+    the full prompt text under each test's ``vars.prompt``, and (c) when
+    rendered as a Nunjucks-compatible template, produce the actual prompt
+    text — not the literal placeholder.
+    """
+    from tap.promptfoo import _render_prompt_template
+
+    prompt_a = "Fix the bug in auth.py so that logins succeed."
+    prompt_b = (
+        "Refactor the cache layer to use an LRU policy.\n"
+        "Keep the API compatible with the existing callers."
+    )
+    pairs = [
+        {
+            "prompt": prompt_a,
+            "response": "",
+            "timestamp": "2026-04-05T00:03:28Z",
+            "trace_hash": "aaaa",
+        },
+        {
+            "prompt": prompt_b,
+            "response": "",
+            "timestamp": "2026-04-06T00:00:00Z",
+            "trace_hash": "bbbb",
+        },
+    ]
+    y = generate_promptfoo_config(
+        pairs, [build_ollama_provider("qwen3-coder:30b")]
+    )
+    doc = yaml.safe_load(y)
+
+    assert isinstance(doc["prompts"], list) and len(doc["prompts"]) == 1
+    template = doc["prompts"][0]
+    assert "{{prompt}}" in template.replace(" ", ""), (
+        f"template must carry the {{{{prompt}}}} placeholder; got {template!r}"
+    )
+
+    for idx, expected_prompt in enumerate([prompt_a, prompt_b]):
+        test_entry = doc["tests"][idx]
+        assert "vars" in test_entry, f"tests[{idx}] missing 'vars'"
+        assert "prompt" in test_entry["vars"], (
+            f"tests[{idx}].vars missing 'prompt'"
+        )
+        assert test_entry["vars"]["prompt"] == expected_prompt
+
+        rendered = _render_prompt_template(template, test_entry["vars"])
+        assert "{{prompt}}" not in rendered.replace(" ", ""), (
+            f"Nunjucks substitution did not replace the placeholder for tests[{idx}]; "
+            f"model would receive literal text. rendered={rendered!r}"
+        )
+        assert expected_prompt in rendered, (
+            f"Rendered prompt for tests[{idx}] is missing the expected body."
+        )
+
+
+def test_generate_promptfoo_config_rejects_missing_placeholder(monkeypatch) -> None:
+    """Guard: if a code change ever drops ``{{prompt}}`` from the template,
+    generation must fail loudly rather than silently shipping a static
+    prompt to every provider."""
+    import tap.promptfoo as pf
+
+    def _broken_dump(doc, **_kwargs):
+        assert isinstance(doc, dict)
+        doc = dict(doc)
+        doc["prompts"] = ["static text, no placeholder"]
+        return yaml.safe_dump(doc, sort_keys=False)
+
+    monkeypatch.setattr(pf.yaml, "dump", _broken_dump)
+    with pytest.raises(pf.PromptfooWiringError):
+        pf.generate_promptfoo_config(
+            [
+                {
+                    "prompt": "some prompt",
+                    "response": "",
+                    "timestamp": "2026-04-05T00:03:28Z",
+                    "trace_hash": "x",
+                }
+            ],
+            [build_ollama_provider("qwen3-coder:30b")],
+        )
+
+
+@pytest.mark.skipif(
+    not __import__("shutil").which("promptfoo"),
+    reason="promptfoo CLI not installed",
+)
+def test_generate_promptfoo_config_end_to_end_substitutes_prompt(tmp_path) -> None:
+    """End-to-end: run ``promptfoo eval`` against the echo provider and
+    confirm the provider response contains the actual prompt text — i.e.
+    Nunjucks substitution really happened and the model did not receive
+    the literal ``{{prompt}}``.
+    """
+    import json
+    import os
+    import subprocess
+
+    unique = "tap_regression_substitution_sentinel_0197"
+    prompt_text = f"Please do the task. {unique}. And verify it works."
+    pairs = [
+        {
+            "prompt": prompt_text,
+            "response": "",
+            "timestamp": "2026-04-05T00:03:28Z",
+            "trace_hash": "rerun",
+        }
+    ]
+    y = generate_promptfoo_config(pairs, ["echo"])
+    cfg = tmp_path / "eval.yaml"
+    cfg.write_text(y)
+
+    env = os.environ.copy()
+    env["PROMPTFOO_DISABLE_TELEMETRY"] = "1"
+    output_json = tmp_path / "out.json"
+    proc = subprocess.run(
+        [
+            "promptfoo",
+            "eval",
+            "-c",
+            str(cfg),
+            "--no-cache",
+            "-o",
+            str(output_json),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, (
+        f"promptfoo eval failed: stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    )
+
+    data = json.loads(output_json.read_text())
+    # promptfoo surfaces (a) the template as ``prompt.label`` — which is
+    # allowed to contain literal ``{{prompt}}`` — and (b) the substituted
+    # text as ``prompt.raw`` and ``response.output`` (via the echo
+    # provider).  The regression guard is specifically: the substituted
+    # form must contain the prompt body and MUST NOT contain the literal
+    # placeholder.
+    results = data.get("results", {}).get("results") or data.get("results", [])
+    assert results, f"promptfoo produced no results; data keys={list(data)}"
+    first = results[0]
+    raw = first.get("prompt", {}).get("raw", "")
+    output = first.get("response", {}).get("output", "")
+    assert unique in raw, (
+        f"Echo provider did not receive the substituted prompt; sentinel "
+        f"{unique!r} missing from prompt.raw={raw!r}."
+    )
+    assert "{{prompt}}" not in raw, (
+        f"Literal '{{{{prompt}}}}' appears in prompt.raw — Nunjucks "
+        f"substitution did not happen. prompt.raw={raw!r}"
+    )
+    assert unique in output, (
+        f"Echo response does not contain the substituted prompt text; "
+        f"substitution did not reach the model. output={output!r}"
+    )
+
+
 def test_build_ollama_provider_default_string_id() -> None:
     assert build_ollama_provider("qwen3-coder:30b") == "ollama:chat:qwen3-coder:30b"
 
 
-def test_build_judge_provider_defaults_to_gpt_5_4_and_env_var() -> None:
+def test_build_judge_provider_defaults_to_gpt_5_4_string() -> None:
+    """build_judge_provider returns the documented grader-override
+    shape — a plain provider id string.  The api_key_env_var must not
+    be baked into the return value; Promptfoo resolves credentials
+    from the environment at runtime."""
     judge = build_judge_provider(provider="openai")
-    assert judge["id"] == "openai:chat:gpt-5.4"
-    assert judge["config"]["apiKey"] == "${OPENAI_API_KEY}"
+    assert judge == "openai:chat:gpt-5.4"
+    assert "${" not in judge
+    assert "OPENAI_API_KEY" not in judge
 
 
 def test_extract_accepts_ollama_model_without_provider(tmp_path) -> None:
@@ -821,18 +989,23 @@ def test_extract_judge_mode_writes_llm_rubric_and_env_key_note(tmp_path) -> None
         )
     assert result.exit_code == 0
     assert "Judge mode enabled" in result.output
+    # The CLI still tells the user to export OPENAI_API_KEY — the env
+    # var is resolved by promptfoo at runtime, not baked into the YAML.
     assert "${OPENAI_API_KEY}" in result.output
-    doc = yaml.safe_load(out.read_text())
+    yaml_text = out.read_text()
+    # Critical regression guard: no env-var placeholder leaks into the
+    # exported YAML.  The documented grader-override shape for
+    # llm-rubric is a plain provider id string.
+    assert "${OPENAI_API_KEY}" not in yaml_text
+    assert "apiKey" not in yaml_text
+    doc = yaml.safe_load(yaml_text)
     assert doc["providers"] == ["ollama:chat:qwen3-coder:30b"]
     assert doc["tests"][0]["assert"][0] == {
         "type": "javascript",
         "value": "output.trim().length >= 200",
     }
     assert doc["tests"][0]["assert"][1]["type"] == "llm-rubric"
-    assert doc["tests"][0]["assert"][1]["provider"]["id"] == "openai:chat:gpt-5.4"
-    assert doc["tests"][0]["assert"][1]["provider"]["config"]["apiKey"] == (
-        "${OPENAI_API_KEY}"
-    )
+    assert doc["tests"][0]["assert"][1]["provider"] == "openai:chat:gpt-5.4"
 
 
 # --- prompt_filter ---

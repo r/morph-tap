@@ -6,6 +6,10 @@ __pycache__/
 *.egg-info/
 .eggs/
 
+# API keys and other local secrets loaded via python-dotenv
+.env
+.env.*
+
 # Morph hook ephemera (repo state lives under refs/, objects are ignored by .morph/.gitignore)
 .morph/hooks/pending-*.jsonl
 .morph/hooks/logs/

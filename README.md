@@ -73,7 +73,38 @@ tap extract \
   --output eval.yaml
 ```
 
-No secrets are written into the generated YAML — the judge reads credentials from the environment variable.
+The generated YAML uses the plain-string form Promptfoo documents (`provider: openai:chat:gpt-5.4`). No secrets are written into the generated YAML — the judge reads `OPENAI_API_KEY` from the environment at runtime.
+
+For `FIX_BUG` and localized `MODIFY_CODE` turns, tap synthesizes a **code-specific rubric** that quotes the buggy code, spells out `VALID / may remain`, `INVALID / must change`, `PASS if`, `Do NOT require`, and `Reject ONLY if` sections, and names the target function concretely. This makes LLM-as-a-judge scoring robust for small repairs without hand-authoring rubrics.
+
+### LLM rubric refinement (default)
+
+The deterministic rubric is then **refined by an LLM** so the `PASS` / `FAIL` conditions are written in task-aware prose rather than templated boilerplate — the distinction between a valid guard `return` and an invalid unconditional `return`, for example, tends to score far more reliably when the judge sees it spelled out concretely. Refinement is **on by default** and reads `OPENAI_API_KEY` from either the environment or a local `.env` file:
+
+```bash
+# .env in your project root
+OPENAI_API_KEY=sk-...
+```
+
+| Flag | Default | Behavior |
+|---|---|---|
+| `--llm-refine-rubrics` / `--no-llm-refine-rubrics` | on | Rewrite each deterministic rubric with an OpenAI model (default model: `gpt-5.4`). Disable with `--no-llm-refine-rubrics` for fully deterministic output. |
+| `--llm-refine-model MODEL` | `gpt-5.4` | Override the refinement model. |
+
+Refined rubrics are cached on disk under `.morph/rubric_cache/` (or `~/.cache/tap/rubric_cache/` when no Morph repo is present) keyed by `(prompt, code_context, draft_rubric, model)` so re-running `tap extract` on the same traces does not incur repeated API calls. When refinement is unavailable (missing API key, network error), tap silently falls back to the deterministic rubric and records `metadata.rubric_refined: false` so the audit trail remains honest.
+
+**No API key is ever embedded in the generated YAML** — the refinement call happens at `tap extract` time only; Promptfoo reads the judge key from the environment at `promptfoo eval` time.
+
+## Repair output mode
+
+For `FIX_BUG` and `MODIFY_CODE` turns under `--replay-mode agentic --replay-target text_only`, tap chooses the output shape that is easiest to grade:
+
+| Flag | Default | Behavior |
+|---|---|---|
+| `--fix-bug-output-mode` | `auto` | `auto` picks `function_only` for single-function repairs, `unified_diff` otherwise. Pass `function_only` or `unified_diff` to force a shape. |
+| `--modify-code-output-mode` | `auto` | Same choices; applies to `MODIFY_CODE` turns. |
+
+`function_only` turns ask the model to return the complete corrected function source (no diff, no full file, no prose) and grade it with a code-specific rubric that names the target function. `unified_diff` turns ask for a localized patch and grade semantic equivalence of the change.
 
 ## Replay modes
 
@@ -101,7 +132,9 @@ uv sync
 uv run pytest
 ```
 
-Tests live in the `tests/` directory.
+Tests live in the `tests/` directory and cover every stage of the pipeline: trace
+parsing, agentic context selection, rubric generation, YAML wiring, and end-to-end
+CLI behavior.
 
 ## Pipeline
 
@@ -116,3 +149,17 @@ morph run list → morph run show → morph show <trace>
                                         ↓
                                   promptfoo YAML
 ```
+
+## Contributing
+
+Contributions are welcome. Before opening a PR:
+
+1. `uv sync` to install dependencies.
+2. Make your change with accompanying tests under `tests/`.
+3. `uv run pytest` locally — the suite is fast (< 2s) and all tests must pass.
+4. Keep changes minimal and well-scoped; prefer extending an existing module over
+   adding a new one unless the boundary is clearly justified.
+
+## License
+
+[MIT](LICENSE).
