@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T03:13:05.295004Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commit"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T03:13:29Z",
+      "kind": "response",
+      "payload": {
+        "text": "All done \u2014 the commit is at `24f1be8` on `main`. Nothing else needed from me here."
+      }
+    }
+  ]
+}

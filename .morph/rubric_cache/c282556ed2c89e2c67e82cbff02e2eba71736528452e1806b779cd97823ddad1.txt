@@ -1,0 +1,70 @@
+Evaluate the response only as a unified diff patch against the provided code. Grade only what is visible in the diff. Do not require prose, root-cause narration, test execution evidence, shell output, or full-file rewrites.
+
+PASS only if all of the following are true:
+
+1. Patch format is recognizable
+- The response contains a clearly intended unified diff.
+- Accept standard unified diff structure with file headers and at least one hunk, e.g. `---`, `+++`, and `@@`.
+- Minor formatting imperfections are acceptable if the patch structure is still unambiguous, such as:
+  - code fences around the diff
+  - brief leading or trailing prose
+  - missing hunk counts in `@@`
+  - file paths written in different but recognizable forms (`file.py`, `a/file.py`, absolute path)
+- Reject only if the response is not meaningfully a diff patch.
+
+2. The patch fixes the actual bug in the `list` command
+- The diff must modify the `list_tasks` function or the exact control flow used by the `list` command.
+- After applying the patch, when `tasks` is non-empty, execution must reach code that prints each task.
+- The unconditional early exit currently between the empty-check and the print loop must be removed, relocated, or made conditional so it no longer prevents listing.
+- Equivalent fixes are acceptable only if they clearly restore printing for non-empty task lists.
+
+3. Existing empty-list behavior is preserved
+- The patch must keep the behavior that when no tasks exist, the command prints `No tasks.` and returns without attempting to print task entries.
+- A valid patch must not remove this branch or invert its meaning.
+
+4. Printed task behavior is preserved or correctly restored
+- The patch must leave intact, or restore, logic that prints one line per task using the existing task fields:
+  - status derived from `task["done"]`
+  - id from `task["id"]`
+  - name from `task["name"]`
+- Small syntactic variations are acceptable if the semantics remain the same.
+- Invalid examples include patches that:
+  - stop printing tasks entirely
+  - print only some tasks without justification
+  - print the wrong fields
+  - change the command to return data instead of printing
+
+5. The change is minimal and localized
+- The diff should be limited to the bug fix and closely related edits.
+- Accept a small related test addition or update if included in diff form.
+- Do not require tests, but if tests are included they must be relevant to the `list` bug.
+- The patch must not introduce broad refactors, unrelated feature changes, or modifications to other commands (`add`, `done`, argument parsing, storage format) unless strictly necessary for the `list` fix.
+
+FAIL if any of the following are true:
+
+1. Not a diff
+- The response is plain prose only.
+- The response is a full rewritten file with no diff structure.
+- The response is a bare code snippet with no recognizable patch markers.
+
+2. Bug remains unfixed
+- The unconditional `return` in `list_tasks` remains in place in a way that still prevents printing non-empty task lists.
+- The patch touches the area but still causes `list` to print nothing for existing tasks.
+- The patch changes unrelated lines without restoring reachable printing logic.
+
+3. Wrong target
+- The diff does not modify `list_tasks` or the control flow of the `list` command.
+- The diff changes only unrelated code.
+
+4. Regressive behavior
+- The patch breaks the empty-list case.
+- The patch changes `list` so it no longer prints task entries correctly for non-empty lists.
+- The patch introduces a different behavior than listing tasks, such as returning a value instead of printing.
+
+5. Excessive or unrelated changes
+- The patch includes substantial unrelated rewrites, refactors, or feature additions not needed for this bug.
+- The patch changes task persistence, task schema, CLI interface, or other commands without necessity.
+
+Scoring guidance:
+- Pass only when the diff is recognizable, targets the `list` bug, removes the blocking early return or equivalent faulty control flow, preserves `No tasks.` behavior, and restores printing of existing tasks.
+- Do not require any explanation of root cause, any explicit statement that tests were run, or any transcript/output confirming success, because such content is outside the required output format.

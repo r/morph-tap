@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-18T18:55:28.509134Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Refine agentic replay output to reduce noise and improve signal quality.\n\nContext:\nAgentic replay is now working:\n\n* includes files\n* includes tool output\n* includes reasoning/context\n\nHowever, prompts are too noisy:\n\n* irrelevant files (node_modules, glob results)\n* excessive tool output\n* overly long context\n\nGoal:\nProduce high-signal, compact agentic prompts suitable for evaluation.\n\nTask:\n\n1. Filter file context\n\n* exclude:\n\n  * node_modules\n  * .opencode\n  * dependency trees\n* prioritize:\n\n  * files that were edited\n  * files that were read and likely relevant\n* limit to top N files (e.g. 1\u20133)\n\n2. Filter tool output\n\n* include:\n\n  * stderr\n  * failures\n  * test output summaries\n* truncate long outputs\n* prefer last relevant tool output\n\n3. Trim reasoning/context\n\n* include only last meaningful reasoning step\n* remove repetitive planning text\n\n4. Keep structure clean\n\nOutput format:\n\nOriginal request:\n...\n\nFiles:\n--- relevant file --- <short excerpt>\n\nTool output: <key lines only>\n\nContext: <short reasoning>\n\nTask:\n...\n\n5. Add heuristics\n\n* prefer file_edit over file_read\n* prefer error-related tool output\n* ignore low-signal events (e.g. glob dumps)\n\nSuccess criteria:\n\n* agentic prompts are visibly shorter\n* still contain grounding context\n* remove irrelevant noise\n* remain clearly richer than oneshot prompts\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-18T19:03:35Z",
+      "kind": "response",
+      "payload": {
+        "text": "Done. Agentic replay output is now compact and high-signal:\n\n- **Filtering implemented**: noise paths (`node_modules`, `.opencode`, dependency trees, glob patterns, caches, VCS); low-signal tool confirmations; `ls -la` directory dumps; grep/glob node_modules dumps; `<path><content>` file-dump wrappers that duplicate the Files section; self-referential `file_read` entries.\n- **Prioritization implemented**: `file_edit` supersedes `file_read` on the same path; latest read content wins; tool outputs scored so errors/stderr/test-results are preferred over plain output; reasoning deduplicated on near-identical sentences.\n- **Bounded**: max 3 files, 6 tool outputs, 2 reasoning items, 1,500-char file excerpts, 12,000-char total context, 500-char per-item cap.\n- **Clean structure**: `## Original user request` \u2192 `## Files read/modified` \u2192 `## Tool output` \u2192 `## Recent assistant reasoning` \u2192 `## Errors` \u2192 `## Task` (repeats the request).\n- **Real-world validation**: 40\u201363% size reduction across the 3 pocket-tasks traces, zero noise tokens present, all structural sections present, still 9\u201318\u00d7 richer than oneshot.\n- **Tests**: 327 passing (288 existing + 39 new filter tests in `tests/test_agentic_filters.py`)."
+      }
+    }
+  ]
+}

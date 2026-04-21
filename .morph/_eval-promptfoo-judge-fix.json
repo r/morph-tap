@@ -1,0 +1,9 @@
+{
+  "metrics": {
+    "tests_total": 547,
+    "tests_passed": 547,
+    "tests_failed": 0,
+    "pass_rate": 1.0
+  },
+  "notes": "Promptfoo export refactor: plain-string judge provider (openai:chat:gpt-5.4) with no embedded apiKey; code-specific VALID/INVALID rubrics for FIX_BUG and localized MODIFY_CODE; function_only + unified_diff output modes; new rubric_builders module; 11 new regression tests pinning the golden fixture shape."
+}

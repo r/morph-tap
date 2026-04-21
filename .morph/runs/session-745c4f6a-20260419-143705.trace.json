@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-19T14:28:00.434557Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Fix tap\u2019s Promptfoo generation so each replay task has a strict artifact contract between:\n\n* prompt instruction\n* expected output format\n* evaluation rubric\n\nProblem:\nThe current eval produces 0/3 even though Qwen outputs correct artifacts (full files, diffs, fixes).\n\nThis happens because:\n\n* prompts do not strictly define output format\n* rubrics are generic and do not validate the expected artifact\n* judge cannot distinguish correct diff/code from incorrect answers\n\nGoal:\nEach replay task must define:\n\n1. EXACT expected output type\n2. rubric aligned to that output type\n\n# Required changes\n\n1. Add strict output instructions per artifact type\n\nA. create_code\nPrompt must say:\n\n* Return ONLY the complete contents of:\n\n  * pocket_tasks/**main**.py\n  * pocket_tasks/test_task_manager.py\n* Do NOT include explanations\n\nB. code_plus_expected_output (introduce bug)\nPrompt must say:\n\n* Return ONLY a unified diff\n* Diff must introduce a bug so list prints nothing\n* Do NOT include explanations\n* Do NOT include CLI execution steps\n\nC. fix_bug\nPrompt must say:\n\n* Return ONLY a unified diff\n* Diff must minimally fix the bug\n* Do NOT include explanations\n\n2. Add artifact-specific rubrics\n\nA. create_code rubric\nPass if:\n\n* both files are present\n* functions add/list/done exist\n* JSON persistence exists\n* code is syntactically valid\n\nB. introduce bug rubric\nPass if:\n\n* diff modifies list_tasks\n* change causes no output when tasks exist\n* change is localized\n\nC. fix bug rubric\nPass if:\n\n* diff removes early return or equivalent bug\n* fix restores correct behavior\n* change is minimal\n\n3. Reject non-compliant formats\n\nIf model:\n\n* writes prose \u2192 FAIL\n* mixes explanation + code \u2192 FAIL\n* does not follow format \u2192 FAIL\n\n4. Add explicit metadata\n\nEach test must include:\n\n* artifact_type\n* required_output_format\n* rubric_type\n\n5. Add tests\n\nVerify:\n\n* Qwen\u2019s current outputs (diffs + code) now pass\n* non-compliant outputs fail\n\n# Success criteria\n\n* Qwen no longer fails due to format mismatch\n* eval reflects actual capability, not prompt ambiguity\n* create/modify/fix tasks are evaluated consistently\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-19T14:37:05Z",
+      "kind": "response",
+      "payload": {
+        "text": "The artifact-contract refactor is complete. All 512 tests pass (28 artifact-contract tests), and the eval metrics + session have been recorded via Morph.\n\nSummary of what shipped:\n\n- **`tap/replay.py`** \u2014 the `CODE_PLUS_EXPECTED_OUTPUT` task block now asks for a unified diff only, explicitly forbidding CLI transcripts and `Expected output:` blocks. `ARTIFACT_TO_OUTPUT_MODE` was renamed to `ARTIFACT_TO_OUTPUT_FORMAT` (with a backward-compat alias); its value for `CODE_PLUS_EXPECTED_OUTPUT` is now `\"unified_diff\"`.\n- **`tap/promptfoo.py`** \u2014 the three affected rubrics (`_CREATE_CODE_RUBRIC`, `_FIX_BUG_RUBRIC`, `_CODE_PLUS_EXPECTED_OUTPUT_RUBRIC`) are rewritten as strict `PASS only if ALL of the following hold` contracts with explicit FAIL conditions for prose-only, mixed explanation+code, full-file rewrites, second sections, and CLI transcripts. The generated per-test metadata key is now `required_output_format` (the user's naming).\n- **`tests/test_artifact_specific_evaluation.py`** \u2014 existing two-section / `required_output_mode` tests updated to the new contract, plus two new suites: `TestCompliantQwenResponsesMatchPromptContract` (realistic two-file CREATE and diff responses structurally match each prompt's Required-output-format block) and `TestRubricsRejectNonCompliantFormats` (each rubric names concrete FAIL conditions for non-compliant shapes).\n- **`tests/test_text_only_replay.py`** \u2014 `test_code_plus_expected_output_requires_both_sections` reworked to `test_code_plus_expected_output_requires_diff_only`.\n\nNet behavioural change: a correct Qwen diff for introduce-bug or fix-bug is no longer judged against \"return source files\" criteria, and a correct Qwen two-file CREATE response is no longer scored against diff-only criteria. Prompt + rubric are now aligned per artifact, and each test case carries `artifact_type` / `required_output_format` / `rubric_type` metadata so the reason for any pass or fail is visible in the generated YAML."
+      }
+    }
+  ]
+}

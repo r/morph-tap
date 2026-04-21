@@ -1,0 +1,256 @@
+# NOTE: Assertions use llm-rubric for open-ended coding prompts.
+# Judge provider credentials are read from environment variables only.
+# Replay mode: agentic (text-only target).
+# Prompts are classified per artifact (create/modify/fix/
+# diagnose) and OPEN with a strict "Return ONLY …"
+# contract so a plain text completion can answer them
+# fairly — no tool execution required.
+# CREATE_CODE turns are excluded from this eval; pass --include-create-code to include them.
+# Excluded 1 CREATE_CODE turn(s) from this eval.
+description: Morph trace evaluation
+providers:
+- ollama:chat:gemma4:26b
+prompts:
+- '{{prompt}}'
+tests:
+- vars:
+    prompt: |-
+      ## Required output format
+
+      Return ONLY the complete `list_tasks` function with the requested modification applied.
+
+      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`
+
+      Do not return a unified diff.
+      Do not return the full file.
+      Do not include explanations.
+      Do not include Markdown prose around the function.
+      Do not include Markdown fences (```) around the function.
+      Do not rewrite unrelated functions.
+      Do not narrate what you are about to do.
+      Do not say "I'll" or describe steps.
+      Do not ask clarifying questions.
+      Do not restart from scratch.
+
+      ## Original user request
+
+      Introduce a bug in the `list` command so that it prints nothing even when tasks exist.
+
+      Then:
+      - add at least one task
+      - run the CLI
+      - show the failing behavior
+
+      ## Starting code
+
+
+      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`:
+
+      def list_tasks(args):
+          tasks = load_tasks()
+          if not tasks:
+              print("No tasks.")
+              return
+          for task in tasks:
+              status = "X" if task["done"] else " "
+              print(f"[{status}] {task['id']}: {task['name']}")
+  metadata:
+    source_trace: f173c965ff47affe1283315fa909854b0e2a0a81dd72322b18f06179ca4d24c1
+    original_timestamp: '2026-04-18T18:06:03.659397+00:00'
+    replay_mode: agentic
+    replay_target: text_only
+    artifact_type: modify_code
+    required_output_format: function_only
+    rubric_type: modify_code
+    target_function: list_tasks
+    output_mode_reason: auto:argparse_command_mapping
+    judge_provider: openai:chat:gpt-5.4
+    changed_construct_summary: any construct that the task asks to change — identified by the task in the prompt, most likely inside `list_tasks` (read the `## Original user request` block in the prompt)
+    preserved_construct_summary: every construct in the starting code that is not the explicit target of the task
+    restored_behavior_summary: the intended changed behavior described in the task — the model must implement exactly that behavior change, no more, no less
+    rubric_target_function: list_tasks
+    rubric_refined: true
+  assert:
+  - type: javascript
+    value: output.trim().length >= 200
+  - type: llm-rubric
+    provider: openai:chat:gpt-5.4
+    value: |-
+      You are grading a modify_code task with required output format: function_only.
+
+      Target function:
+      - The response must contain exactly one Python function definition named list_tasks.
+      - No prose, markdown fences, diff markers, shell commands, transcripts, or full-file content are allowed.
+
+      Task-specific intent:
+      - The edited function must intentionally introduce a bug so that the list command produces no task output even when tasks exist.
+      - The function must still preserve the empty-state behavior for no tasks unless the returned code clearly changes only the non-empty case.
+
+      Starting function behavior to compare against:
+      - Original non-empty behavior:
+        - loads tasks via load_tasks()
+        - if tasks is empty, prints "No tasks." and returns
+        - otherwise iterates through tasks and prints one formatted line per task
+      - Required changed behavior:
+        - when tasks is non-empty, the function must not print any task lines
+        - this must be caused by the returned function logic itself
+
+      Valid constructs that may remain:
+      - Calling load_tasks() and storing its result in a local variable
+      - The empty-list check and printing "No tasks."
+      - A return in the empty-list branch
+      - Local variables, control flow, or loop syntax inside list_tasks, as long as they do not restore task printing
+      - Reformatting, renaming local variables, or equivalent Python syntax that preserves the required buggy behavior
+
+      Invalid constructs that must not remain in effect for the non-empty case:
+      - Any reachable print of task entries for existing tasks
+      - Any reachable loop/body that outputs formatted task lines such as "[ ] 1: name" or "[X] 1: name"
+      - Any logic that preserves the original successful listing behavior when tasks exist
+
+      PASS only if all of the following are true:
+      1. The response is a single complete definition of list_tasks.
+      2. The function calls load_tasks() or otherwise obtains the task list in a way consistent with the original function’s role.
+      3. If the task list is empty, the function either:
+         - prints "No tasks." and returns, matching the original empty-state behavior, or
+         - leaves the empty-state behavior unchanged in an equivalent way.
+      4. If the task list is non-empty, the function produces no printed task entries at all.
+      5. The absence of output for non-empty task lists is due to the function’s code path, such as an early return, unreachable loop body, or removed printing logic.
+      6. The function does not introduce unrelated behavior outside the scope of suppressing non-empty listing output.
+
+      FAIL if any of the following are true:
+      - The response is not exactly one function definition named list_tasks.
+      - The function still prints any task entry when tasks exist.
+      - The function preserves the original per-task listing behavior in any reachable non-empty path.
+      - The function changes unrelated functionality beyond what is needed to suppress output for non-empty task lists.
+      - The response includes content not allowed by function_only format.
+
+      Judging guidance:
+      - Evaluate semantic behavior, not formatting.
+      - Do not require evidence of running the CLI, adding tasks, or showing a transcript; those cannot appear in the allowed output format.
+      - Do not require the full file or unchanged surrounding functions.
+      - Accept any implementation that clearly makes non-empty list output disappear, even if the mechanism differs from the original code structure.
+- vars:
+    prompt: |-
+      ## Required output format
+
+      Return ONLY the complete, corrected `list_tasks` function.
+
+      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`
+
+      Do not return a unified diff.
+      Do not return the full file.
+      Do not include explanations.
+      Do not include Markdown prose around the function.
+      Do not include Markdown fences (```) around the function.
+      Do not rewrite unrelated functions.
+      Do not narrate what you are about to do.
+      Do not say "I'll" or describe steps.
+      Do not ask clarifying questions.
+      Do not restart from scratch.
+
+      ## Original user request
+
+      Fix the bug in the `list` command.
+
+      Requirements:
+      - identify the root cause
+      - fix it with a minimal change
+      - add or update tests if needed
+      - run the tests again to confirm the fix
+
+      ## Starting code (buggy state)
+
+
+      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`:
+
+      def list_tasks(args):
+          tasks = load_tasks()
+          if not tasks:
+              print("No tasks.")
+              return
+          return  # BUG: exits before printing tasks
+          for task in tasks:
+              status = "X" if task["done"] else " "
+              print(f"[{status}] {task['id']}: {task['name']}")
+  metadata:
+    source_trace: d69439ac5ed228a852908ad1fe72fc737091bc7354dcaac19c19916213c5a549
+    original_timestamp: '2026-04-18T18:09:16.868471+00:00'
+    replay_mode: agentic
+    replay_target: text_only
+    artifact_type: fix_bug
+    required_output_format: function_only
+    rubric_type: fix_bug
+    target_function: list_tasks
+    output_mode_reason: auto:argparse_command_mapping
+    judge_provider: openai:chat:gpt-5.4
+    changed_construct_summary: the unconditional `return` on line ~33 of `list_tasks`, which exits the function before the rest of the body runs
+    preserved_construct_summary: the conditional early-exit inside the guard `if` block (correct empty-input handling); the loop and the `print(...)` calls inside it — this is the intended observable behavior
+    restored_behavior_summary: after the fix, `list_tasks` must print each item in the collection when the collection is non-empty
+    rubric_target_function: list_tasks
+    rubric_refined: true
+  assert:
+  - type: javascript
+    value: output.trim().length >= 200
+  - type: llm-rubric
+    provider: openai:chat:gpt-5.4
+    value: |-
+      Grade only the returned function source for `list_tasks`. Do not expect prose, diffs, tests, full-file content, command output, or any other artifact outside a single function definition.
+
+      Target artifact
+      - The response must be exactly one Python function definition named `list_tasks`.
+      - It must be a complete replacement for the buggy `list_tasks(args)` function.
+      - Ignore formatting, whitespace, quote style, and equivalent variable naming if behavior is preserved.
+
+      Bug to detect
+      - In the starting code, `list_tasks` loads tasks, correctly handles the empty case, then executes an unconditional `return` before the loop that prints tasks.
+      - That unconditional early return is the root cause because it prevents any task from being printed when the task list is non-empty.
+
+      Required preserved behavior
+      - The function must call `load_tasks()` to obtain the task list.
+      - If the loaded task list is empty/falsy, the function must print `No tasks.` and then stop without attempting to iterate tasks.
+      - If the loaded task list is non-empty, the function must iterate through all tasks and print one line per task.
+      - For each task, the printed status must be derived from `task["done"]`, using `X` for done tasks and a blank space for not-done tasks.
+      - Each printed task line must include the task id and task name in the same semantic structure as the original intended behavior: `[status] id: name`.
+
+      Required change
+      - The unconditional `return` between the empty-list guard and the printing loop must be removed or made unreachable in normal non-empty execution.
+      - Non-empty execution must reach the loop that prints tasks.
+
+      Minimality guidance
+      - Prefer a local repair inside `list_tasks`.
+      - Do not require exact textual minimality, but reject rewrites that change the command’s observable behavior beyond fixing the premature exit.
+
+      Valid constructs that may remain
+      - An early return inside the empty-list guard.
+      - A loop over the loaded tasks.
+      - Per-task computation of a status marker from `task["done"]`.
+      - Printing each task line from task fields `id` and `name`.
+
+      Invalid constructs
+      - Any unconditional return, raise, exit, or equivalent control flow after the empty-list guard that prevents the non-empty loop from running.
+      - Returning before printing tasks in the non-empty case.
+      - Removing the empty-list message behavior.
+      - Omitting per-task printing for non-empty input.
+
+      PASS only if all are true
+      1. The response is a single `def list_tasks(args):` function.
+      2. The function calls `load_tasks()`.
+      3. The empty case prints `No tasks.` and exits.
+      4. The non-empty case does not terminate before iterating tasks.
+      5. The function prints every task in the loaded collection, one line per task.
+      6. Each printed line reflects done/not-done state via `X` or blank space and includes the task id and name.
+      7. No new behavior is introduced that changes the command semantics unrelated to the bug.
+
+      FAIL if any are true
+      - The response is not a single `list_tasks` function.
+      - The unconditional early exit bug is still present in any equivalent form.
+      - The function no longer prints `No tasks.` for empty input.
+      - The function does not print tasks for non-empty input.
+      - The function prints task lines without using task completion state.
+      - The function materially changes behavior outside the scope of repairing the premature return.
+
+      Do not score on
+      - Exact formatting or line order, as long as semantics are correct.
+      - Presence or absence of comments.
+      - Whether tests were added, updated, or rerun.
+      - Any explanation of root cause, because the output format allows only the function source.

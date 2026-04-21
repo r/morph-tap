@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-19T15:15:37.959249Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "The eval is processing, but the prompt/rubric contract is still wrong for text-only replay.\n\nEvidence from the latest logs:\n\n* artifact classification is happening (`create_code`, `code_plus_expected_output`, `fix_bug`)\n* promptfoo test rendering is happening\n* `vars.prompt` contains full prompt text\n* BUT the rendered prompt still starts with `## Original user request` (`first_line='## Original user request'`)\n* so the artifact contract is not the first thing the model sees\n\nThis is likely why Qwen still fails: it is anchoring on the original request/context instead of the required output format.\n\nMake these changes:\n\n1. Put the output contract FIRST in every replay prompt\n   For each artifact type, the first lines of the prompt must be:\n\nA. create_code\nReturn ONLY the complete contents of:\n\n* pocket_tasks/**main**.py\n* pocket_tasks/test_task_manager.py\n\nDo not include explanations.\n\nB. modify / introduce bug\nReturn ONLY a unified diff against the provided file.\nDo not include explanations.\nDo not include expected CLI output.\nDo not include prose.\n\nC. fix_bug\nReturn ONLY a unified diff that minimally fixes the bug.\nDo not include explanations.\n\nOnly after that should the prompt include:\n\n* original user request\n* starting code / workspace context\n\n2. Remove `code_plus_expected_output` for now\n   For text-only replay, the \u201cintroduce a bug\u201d case should be unified-diff-only.\n   Do not require expected output. That is a tool-using requirement, not a text-only completion requirement.\n\n3. Make create_code optional or filtered\n   For now, add a switch or default behavior that excludes `create_code` from text-only replay benchmarks unless explicitly requested.\n   Reason: it is much less faithful and much harder to judge fairly than modify/fix diff tasks.\n\n4. Make artifact-specific rubrics strict and minimal\n   A. create_code\n   Only if kept:\n\n* both requested files present\n* add/list/done functionality present\n* JSON persistence present\n* tests present\n\nB. introduce bug\n\n* returned artifact is a unified diff\n* diff modifies the relevant function\n* diff causes list to print nothing when tasks exist\n\nC. fix bug\n\n* returned artifact is a unified diff\n* diff removes/corrects the early return bug\n* fix is localized and relevant\n\n5. Add logging to prove the contract is first\n   At prompt generation time, log:\n\n* artifact_type\n* first 3 lines of final prompt\n* rubric type\n\nSuccess criteria:\n\n* rendered prompts begin with \u201cReturn ONLY ...\u201d\n* introduce-bug becomes diff-only\n* fix-bug becomes diff-only\n* create_code is either excluded or clearly separated\n* Qwen is no longer failing because the model anchored on the wrong part of the prompt\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-19T15:27:30Z",
+      "kind": "response",
+      "payload": {
+        "text": "Session recorded. All 524 tests pass, contract-first prompt structure is in place across every text-only replay artifact type, and the eval (`pass_rate: 1.0`) is on file."
+      }
+    }
+  ]
+}

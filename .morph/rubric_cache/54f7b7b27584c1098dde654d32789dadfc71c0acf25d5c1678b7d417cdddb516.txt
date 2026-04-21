@@ -1,0 +1,55 @@
+You are grading a localized code-edit task for the function `handler`.
+
+Starting code:
+def handler(): pass
+
+Scope of evaluation:
+- Evaluate only the submitted definition of `handler`.
+- Treat this as a targeted modification of the existing function, not a rewrite of unrelated program structure.
+
+VALID constructs that may remain unchanged:
+- The function name `handler`.
+- The existence of a zero-argument function definition for `handler`, unless the response adds only implementation details inside the function body.
+- Any unrelated surrounding code, if included, as long as it does not alter the required behavior of `handler`.
+
+INVALID constructs that must be changed:
+- A `handler` implementation that is empty or effectively empty, including:
+  - `pass` as the body,
+  - a body that only contains `...`,
+  - a body that only returns a placeholder constant without performing endpoint logic,
+  - a body that lacks any explicit error-handling behavior.
+- A `handler` implementation that does not add error handling around the endpoint’s operational logic.
+- A `handler` implementation that can fail without catching exceptions and producing an explicit error response or equivalent handled failure path.
+
+Required semantic changes:
+- The function must contain actual endpoint logic or a wrapper around endpoint logic plus explicit error handling.
+- The function must handle failure cases by catching exceptions or validating error conditions and returning or raising a deliberate error result, rather than allowing an unhandled failure from the main endpoint logic.
+- The error-handling path must be meaningfully distinct from the success path.
+- The implementation must support both success behavior and failure behavior; it is not sufficient to only raise, only return an error unconditionally, or only swallow exceptions silently.
+- “Full coverage” means the implementation includes handling for the endpoint’s failure path(s) rather than leaving the function with success-only behavior. Do not require test files or literal coverage tooling output.
+
+PASS only if all of the following are true:
+1. The response includes a definition of `handler`.
+2. `handler` is no longer a stub or placeholder.
+3. `handler` includes explicit error handling for endpoint failures.
+4. The function has a success path and an error path.
+5. The error path is handled intentionally, such as by returning an error response/object, raising a controlled exception, or otherwise converting failures into defined behavior.
+6. The response does not remove or rename `handler`.
+
+FAIL if any of the following are true:
+- `handler` is missing.
+- `handler` remains `pass`, placeholder-only, or otherwise unimplemented.
+- The response provides only prose, tests, comments, or unrelated code instead of a corrected `handler`.
+- The function includes only success logic and no explicit error handling.
+- The function catches errors but ignores them without any defined failure outcome.
+- The function always returns an error or always raises, with no success behavior.
+- The function renames `handler` or replaces it with a different function instead of modifying it.
+
+Do not require:
+- exact formatting, wording, or line structure
+- the full file
+- comments or explanation
+- a specific framework’s response type
+- exact exception class choices, as long as failure is explicitly handled
+
+Judge based on semantic behavior, not formatting.

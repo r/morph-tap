@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T00:07:17.523569Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commit"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T00:07:40Z",
+      "kind": "response",
+      "payload": {
+        "text": "Committed.\n\n- Commit: `d9a8460`\n- Message: `Fix Morph workspace scoping for CLI calls`\n- Included files: `tap/morph.py`, `tap/utils.py`, `test_morph.py`\n- Left uncommitted: existing untracked `.morph/*` run/trace/prompt artifacts"
+      }
+    }
+  ]
+}

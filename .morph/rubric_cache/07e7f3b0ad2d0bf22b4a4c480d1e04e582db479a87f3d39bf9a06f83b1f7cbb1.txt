@@ -1,0 +1,92 @@
+Evaluate the submission as a bug-fix response for the provided task-manager codebase.
+
+PASS only if all required conditions are satisfied.
+
+Required conditions for PASS
+
+1. Root cause is correctly addressed
+- The submission must identify, either explicitly in prose or implicitly in code, that `list_tasks` exits before iterating because of the unconditional `return` immediately after the `if not tasks:` block.
+- A valid implicit identification is a code change that removes that unconditional early exit or moves it so the loop can run when tasks exist.
+- Invalid root-cause claims include blaming `load_tasks`, `save_tasks`, argparse wiring, JSON parsing, task IDs, or print formatting when the unconditional `return` remains the reason tasks are not shown.
+
+2. The code change is minimal and targeted
+- The functional fix must be confined to the `list` behavior, primarily in `list_tasks`.
+- Valid minimal fixes include:
+  - deleting the unconditional `return`
+  - relocating the `return` so it only executes in the empty-task case
+  - replacing it with logic that still allows the `for task in tasks:` loop to execute when `tasks` is non-empty
+- The following are not minimal for this task and should fail unless still clearly necessary and tightly justified by the submission:
+  - refactoring unrelated functions (`add_task`, `done_task`, `main`, persistence helpers) without need
+  - changing CLI argument structure or command names
+  - rewriting the file substantially when a one-line or similarly small edit would suffice
+  - altering task storage format, IDs, or output schema unrelated to the bug
+
+3. Behavior after the fix is correct
+- When `load_tasks()` returns an empty list, `list_tasks` must print exactly `No tasks.` and return without printing task lines.
+- When `load_tasks()` returns one or more tasks, `list_tasks` must iterate through all tasks and print one line per task using the existing semantics:
+  - status is `X` if `task["done"]` is truthy, otherwise a space
+  - line format remains `[{status}] {task['id']}: {task['name']}`
+- The fix must not introduce a new early exit that prevents printing existing tasks.
+- The fix must not invert the empty/non-empty behavior.
+
+4. Existing intended behavior remains unchanged
+- `add_task` behavior must remain semantically unchanged.
+- `done_task` behavior must remain semantically unchanged.
+- `main()` command registration for `add`, `list`, and `done` must remain semantically unchanged.
+- File persistence via `load_tasks`/`save_tasks` must remain semantically unchanged unless a directly related test harness adjustment requires parameterization already present in the code.
+- Output wording for successful add/done operations must not be changed as part of this bug fix.
+
+5. Tests are added or updated if needed
+- Because the task explicitly requires tests if needed, a passing submission should include a test addition or update unless the submission convincingly shows existing tests already covered the bug and were rerun successfully.
+- A valid test must exercise the `list` command behavior or `list_tasks` directly for at least one non-empty task list.
+- Strongly preferred: tests cover both:
+  - empty task list prints `No tasks.`
+  - non-empty task list prints expected task lines
+- Invalid tests include:
+  - tests unrelated to listing
+  - tests that only assert no exception
+  - tests that do not verify printed output
+  - tests that would still pass with the unconditional `return` bug present
+
+6. Test rerun confirmation is present
+- The submission must indicate that tests were run after the change and that they passed.
+- Acceptable evidence includes a concise statement such as “Ran tests: all passed” or a test output snippet.
+- If the submission contains only code with no indication that tests were rerun, fail.
+- Do not require a specific test runner, exact command, or exact transcript format.
+
+Valid constructs
+
+- Removing the stray `return` in `list_tasks`
+- Moving the `return` under the `if not tasks:` branch only
+- Adding/updating focused tests for `list_tasks` output
+- Minor surrounding edits necessary to support those tests, such as monkeypatching `load_tasks` in tests or capturing stdout
+
+Invalid constructs
+
+- Leaving `return` in a position that still executes before the loop for non-empty task lists
+- Replacing the bug with another short-circuit such as `if tasks: return`
+- Changing `list_tasks` to return strings instead of printing, unless tests and calling code are also updated and the CLI behavior remains identical; if CLI behavior changes, fail
+- Modifying unrelated command behavior or output
+- Omitting tests without justification
+- Omitting any indication that tests were rerun
+
+PASS/FAIL decision rules
+
+PASS if and only if the submission:
+- corrects the unconditional-`return` root cause in `list_tasks`,
+- preserves all unrelated behavior,
+- includes appropriate test coverage for the listing behavior or clearly demonstrates existing relevant tests,
+- and states that tests were rerun successfully.
+
+FAIL if any of the following is true:
+- the root cause is misidentified and the unconditional early exit is not corrected,
+- non-empty task lists still would not print,
+- empty-list behavior is broken,
+- unrelated functionality is changed without necessity,
+- no relevant tests are added/updated and no existing relevant tests are shown to cover the bug,
+- or there is no confirmation that tests were rerun after the fix.
+
+Formatting guidance for judging
+- Judge semantic correctness, not patch formatting.
+- Accept prose, full-file rewrites, or diffs, as long as the required semantic conditions are met.
+- Do not require exact wording, exact line numbers, or exact test framework syntax.

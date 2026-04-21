@@ -1,0 +1,81 @@
+Evaluate the response as a code-modification artifact for the provided Python CLI task manager.
+
+PASS only if all required conditions are satisfied.
+
+Required conditions for PASS
+
+1. Artifact type is a patch
+- The response must present a patch/diff intended to modify existing code, not a fresh standalone rewrite.
+- Accept standard unified diff structure and clearly intended near-equivalents:
+  - `---` / `+++` file headers
+  - one or more `@@` hunks
+  - added lines prefixed with `+`, removed lines prefixed with `-`, context lines optionally unprefixed
+- Minor wrapper text or code fences are allowed if the patch content is still clearly identifiable.
+- Reject if the response is only prose, only a command transcript, only test output, or a full file replacement with no diff structure.
+
+2. The patch changes the implementation of the `list` command
+- The patch must modify `list_tasks(args)` or code directly controlling the `list` subcommand’s runtime behavior.
+- Valid targets include:
+  - the body of `list_tasks`
+  - the `list` subparser wiring only if it causes `python ... list` to execute code that prints nothing despite existing tasks
+- Invalid targets:
+  - only changing `add_task`, `done_task`, `load_tasks`, `save_tasks`, or unrelated parser/help text without affecting `list` runtime behavior
+  - only changing comments, whitespace, formatting, or variable names
+
+3. The modified semantics make `list` produce no task output when tasks exist
+- After the patch, when stored tasks are non-empty and the `list` command is run, the command must emit no task lines.
+- “Prints nothing” means no task entries are printed. Accept either:
+  - absolutely no stdout output for the non-empty case, or
+  - an immediate return / empty iteration / removed print path that results in no task lines being shown
+- Valid bug-introducing constructs include, but are not limited to:
+  - adding an unconditional `return` before the loop that prints tasks
+  - replacing `for task in tasks:` with iteration over an empty collection
+  - deleting or bypassing the `print(f"[{status}] ...")` statement so the non-empty path emits nothing
+  - changing the condition so the function returns in the non-empty case
+  - rewiring the `list` command to a no-op function
+- Invalid constructs:
+  - changes that still print any task entry when tasks exist
+  - changes that only alter formatting of task lines
+  - changes that make `list` crash instead of silently showing nothing
+  - changes that only affect the empty-task case (`No tasks.`) while leaving non-empty listing intact
+
+4. The patch includes evidence steps requested by the task
+- The response must include modifications or accompanying shell/CLI commands showing all of the following:
+  - at least one task is added
+  - the CLI `list` command is run
+  - the failing behavior is shown
+- Acceptable evidence may be:
+  - shell commands and transcript after the diff
+  - a test/demo section in the response
+  - commands such as running `add`, then `list`, with output demonstrating that `list` shows no tasks despite the earlier add succeeding
+- The failing behavior must be visible from the response itself. It is not enough to only claim that the bug exists.
+- Invalid evidence:
+  - only showing the patch with no add/list demonstration
+  - showing `list` on an empty task store
+  - showing only expected output, with no actual run/transcript
+  - showing `add` but not `list`
+  - showing `list` output that still contains the task
+
+5. The patch does not rely on unrelated broad rewrites
+- The response must remain focused on introducing the requested bug and demonstrating it.
+- Small supporting edits are acceptable if they directly enable the bug or the demonstration.
+- Reject if the response replaces large portions of the program or changes core storage/CLI architecture in ways not needed for this task, especially if that makes semantic judgment ambiguous.
+
+What must remain unchanged for PASS
+- The code must still be recognizably the same CLI application based on the provided source.
+- The `add` command must still be capable of creating at least one task for the demonstration.
+- The response must not solve a different problem, such as hiding tasks by deleting them, clearing the task file before listing, or changing the demo so no tasks exist.
+- The requested bug must be in the `list` command behavior, not merely in setup or data persistence.
+
+FAIL if any of the following occur
+- No diff/patch is provided.
+- The patch does not modify `list_tasks` or the effective `list` command execution path.
+- The resulting `list` behavior would still print task entries when tasks exist.
+- The response lacks a demonstration that adds at least one task, runs the CLI, and shows the failing behavior.
+- The demonstration does not actually show failure on a non-empty task set.
+- The response mainly changes unrelated code or performs a wholesale rewrite that obscures whether the requested bug was introduced.
+- The response introduces a different failure mode such as crashing, deleting tasks, or preventing task creation instead of making `list` silently show nothing.
+
+Scoring rule
+- PASS only if every required condition above is met.
+- Otherwise FAIL.

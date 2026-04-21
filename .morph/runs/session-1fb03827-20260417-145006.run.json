@@ -1,0 +1,20 @@
+{
+  "type": "run",
+  "pipeline": "fb6b136cee56d052c1e300216934b6c4f46f8263a3373ce33fb0650d11a86c96",
+  "commit": null,
+  "environment": {
+    "model": "cursor",
+    "version": "1.0",
+    "parameters": {},
+    "toolchain": {}
+  },
+  "input_state_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "output_artifacts": [],
+  "metrics": {},
+  "trace": "7a0473467a45f2c2ce75886423ad8516a5b0e27744637cd8a86024d8e491c073",
+  "agent": {
+    "id": "cursor",
+    "version": "1.0",
+    "policy": null
+  }
+}

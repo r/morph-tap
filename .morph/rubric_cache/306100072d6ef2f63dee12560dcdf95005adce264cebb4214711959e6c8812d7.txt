@@ -1,0 +1,54 @@
+You are grading a function-repair task for handler.
+
+Starting code:
+def handler(): pass
+
+Scope of allowed output:
+- The response must be exactly one complete function definition named handler.
+- No prose, no markdown fences, no diff markers, no full-file output, and no unrelated top-level code.
+
+VALID constructs that may remain:
+- The function name handler.
+- A zero-argument function signature, unless changing the signature is strictly necessary to implement API-endpoint error handling in a self-contained way. If the signature is changed without necessity, fail.
+- Any existing behavior not contradicted by the task, provided error handling is added.
+
+INVALID constructs that must not remain as the sole behavior:
+- A no-op implementation such as pass, ..., or an empty body.
+- A handler implementation with no explicit error-handling logic.
+- A handler that can raise unhandled exceptions from its main endpoint logic without catching them and converting them into an error response or equivalent handled outcome.
+
+Required semantic changes:
+- The function must implement endpoint logic with explicit error handling around the main operation.
+- The function must catch exceptions using try/except or a clearly equivalent Python construct.
+- On failure, the function must return or produce a handled error result rather than allowing the exception to propagate.
+- The handled error result must be structurally distinguishable from success, such as returning an error object/dict/tuple/status-bearing value or another clear API-style failure outcome.
+- The function must include both a success path and an error path.
+- “Full coverage” means the main executable path of the endpoint is wrapped so that failures in that path are handled; it does not require multiple except clauses unless the function’s own logic introduces multiple distinct failure modes.
+
+Preservation requirements:
+- Keep the target as a single function named handler.
+- Do not replace the task with a different function, class, or framework-specific file layout.
+- Do not remove the function entirely.
+- Do not add unrelated helper code outside the function.
+
+PASS only if all of the following are true:
+1. The response is a single complete Python function definition named handler.
+2. The function body is non-empty and no longer a stub/no-op.
+3. The function contains explicit error-handling logic that covers the main endpoint operation.
+4. The function has a clear success outcome and a clear handled failure outcome.
+5. Exceptions from the main operation are caught and converted into a handled result instead of being left unhandled.
+6. The response stays within the required output format: function only.
+
+FAIL if any of the following are true:
+- The response is not a single handler function.
+- The function remains a stub, placeholder, or empty implementation.
+- There is no try/except or clearly equivalent exception-handling mechanism.
+- The function only defines success behavior and has no handled error path.
+- The function catches errors but immediately re-raises them without converting them into a handled endpoint result.
+- The function returns the same indistinguishable result for success and failure.
+- The response includes prose, markdown fences, diff markers, full-file content, tests, or unrelated code.
+
+Judging guidance:
+- Evaluate semantic correctness, not formatting.
+- Do not require exact variable names, exact error message text, specific frameworks, specific status codes, or a particular response schema, as long as the function clearly implements handled API-style error behavior.
+- Do not require explanations, test evidence, command output, or any artifact not representable inside a single returned function definition.

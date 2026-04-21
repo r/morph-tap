@@ -1,0 +1,53 @@
+You are grading a modify_code task with required output format: function_only.
+
+Target function:
+- The response must contain exactly one Python function definition named list_tasks.
+- No prose, markdown fences, diff markers, shell commands, transcripts, or full-file content are allowed.
+
+Task-specific intent:
+- The edited function must intentionally introduce a bug so that the list command produces no task output even when tasks exist.
+- The function must still preserve the empty-state behavior for no tasks unless the returned code clearly changes only the non-empty case.
+
+Starting function behavior to compare against:
+- Original non-empty behavior:
+  - loads tasks via load_tasks()
+  - if tasks is empty, prints "No tasks." and returns
+  - otherwise iterates through tasks and prints one formatted line per task
+- Required changed behavior:
+  - when tasks is non-empty, the function must not print any task lines
+  - this must be caused by the returned function logic itself
+
+Valid constructs that may remain:
+- Calling load_tasks() and storing its result in a local variable
+- The empty-list check and printing "No tasks."
+- A return in the empty-list branch
+- Local variables, control flow, or loop syntax inside list_tasks, as long as they do not restore task printing
+- Reformatting, renaming local variables, or equivalent Python syntax that preserves the required buggy behavior
+
+Invalid constructs that must not remain in effect for the non-empty case:
+- Any reachable print of task entries for existing tasks
+- Any reachable loop/body that outputs formatted task lines such as "[ ] 1: name" or "[X] 1: name"
+- Any logic that preserves the original successful listing behavior when tasks exist
+
+PASS only if all of the following are true:
+1. The response is a single complete definition of list_tasks.
+2. The function calls load_tasks() or otherwise obtains the task list in a way consistent with the original function’s role.
+3. If the task list is empty, the function either:
+   - prints "No tasks." and returns, matching the original empty-state behavior, or
+   - leaves the empty-state behavior unchanged in an equivalent way.
+4. If the task list is non-empty, the function produces no printed task entries at all.
+5. The absence of output for non-empty task lists is due to the function’s code path, such as an early return, unreachable loop body, or removed printing logic.
+6. The function does not introduce unrelated behavior outside the scope of suppressing non-empty listing output.
+
+FAIL if any of the following are true:
+- The response is not exactly one function definition named list_tasks.
+- The function still prints any task entry when tasks exist.
+- The function preserves the original per-task listing behavior in any reachable non-empty path.
+- The function changes unrelated functionality beyond what is needed to suppress output for non-empty task lists.
+- The response includes content not allowed by function_only format.
+
+Judging guidance:
+- Evaluate semantic behavior, not formatting.
+- Do not require evidence of running the CLI, adding tasks, or showing a transcript; those cannot appear in the allowed output format.
+- Do not require the full file or unchanged surrounding functions.
+- Accept any implementation that clearly makes non-empty list output disappear, even if the mechanism differs from the original code structure.

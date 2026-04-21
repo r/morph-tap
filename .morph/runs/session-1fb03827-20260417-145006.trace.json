@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T14:48:53.064410Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commit"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T14:50:06Z",
+      "kind": "response",
+      "payload": {
+        "text": "Commit **`9f5ea71`** is on `main` with this message:\n\n**Refactor Morph integration and reorganize tests**\n\n- Add `tap/morph_adapter.py` with `MorphClient`, `Turn`, and `CollectResult`; CLI talks to Morph only through the adapter.\n- Legacy shims in `morph`, `morph_collect`, `extract`, `replay`, and `file_context`.\n- Unit tests under `tests/` and `testpaths = [\"tests\"]` in `pyproject.toml`.\n- Updated `README.md` and `TAP_MORPH_ALIGNMENT.md`.\n\nThe commit body notes **251** passing tests (`pytest tests/`). Untracked `.morph/` artifacts and local `eval*.yaml` files were not added."
+      }
+    }
+  ]
+}

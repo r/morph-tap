@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T04:40:28.765914Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Add a new replay mode to tap that more faithfully reconstructs the original OpenCode coding workflow from Morph traces.\n\nProblem:\n\n* The current eval extracts one prompt and asks the model for a single-shot answer\n* But the original successful traces were agentic sessions with iterative reasoning, file reads, tool use, and follow-up context\n* This makes current promptfoo evals under-specify the real task and creates misleading failures\n\nGoal:\n\n* generate richer evaluation inputs that better approximate the original OpenCode+Qwen session\n\nRequirements:\n\n1. Add a new extraction / prompt construction mode, such as `--replay-mode agentic`\n2. In this mode, include not just the user prompt, but also nearby trace context such as:\n\n   * file_read contents\n   * relevant tool_call outputs\n   * recent error outputs\n   * recent assistant reasoning/messages before the final answer\n3. Preserve ordering and label sections clearly, e.g.:\n\n   * Original user request\n   * Files read\n   * Tool output\n   * Recent assistant context\n4. Keep current one-shot mode as default\n5. Make replay mode configurable and testable\n6. Add tests showing that richer context is included when available\n\nSuccess criteria:\n\n* generated eval prompts more closely resemble the original successful OpenCode session\n* Qwen\u2019s performance on its own recorded workflow becomes more realistic\n* one-shot mode remains available for simpler benchmarking\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T04:46:54Z",
+      "kind": "response",
+      "payload": {
+        "text": "The Morph session has been recorded. Here's a quick recap of everything that was built:\n\n**New file:** `tap/replay.py` \u2014 Agentic context extraction (`extract_agentic_context`) and formatting (`format_agentic_prompt`) with configurable limits for file reads, tool outputs, prior assistant turns, and total context budget.\n\n**Modified files:**\n- `tap/extract.py` \u2014 `extract_pairs()` gains a `replay_mode` parameter; in `\"agentic\"` mode it attaches `agentic_context` dicts to each pair\n- `tap/promptfoo.py` \u2014 `generate_promptfoo_config()` uses `AGENTIC_PREFIX` and `format_agentic_prompt` when `replay_mode=\"agentic\"`\n- `tap/cli.py` \u2014 New `--replay-mode` CLI option (choice of `oneshot`/`agentic`, default `oneshot`)\n- `tap/morph_collect.py` \u2014 Passes `replay_mode` through to `extract_pairs`\n- `tap/__init__.py` \u2014 Exports the new public symbols\n\n**New tests:** `test_replay.py` with 36 tests covering context extraction, formatting, `extract_pairs` integration, YAML generation, and CLI behavior. All **249 tests pass**."
+      }
+    }
+  ]
+}

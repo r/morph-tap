@@ -1,0 +1,60 @@
+Grade only the returned function source for `list_tasks`. Do not expect prose, diffs, tests, full-file content, command output, or any other artifact outside a single function definition.
+
+Target artifact
+- The response must be exactly one Python function definition named `list_tasks`.
+- It must be a complete replacement for the buggy `list_tasks(args)` function.
+- Ignore formatting, whitespace, quote style, and equivalent variable naming if behavior is preserved.
+
+Bug to detect
+- In the starting code, `list_tasks` loads tasks, correctly handles the empty case, then executes an unconditional `return` before the loop that prints tasks.
+- That unconditional early return is the root cause because it prevents any task from being printed when the task list is non-empty.
+
+Required preserved behavior
+- The function must call `load_tasks()` to obtain the task list.
+- If the loaded task list is empty/falsy, the function must print `No tasks.` and then stop without attempting to iterate tasks.
+- If the loaded task list is non-empty, the function must iterate through all tasks and print one line per task.
+- For each task, the printed status must be derived from `task["done"]`, using `X` for done tasks and a blank space for not-done tasks.
+- Each printed task line must include the task id and task name in the same semantic structure as the original intended behavior: `[status] id: name`.
+
+Required change
+- The unconditional `return` between the empty-list guard and the printing loop must be removed or made unreachable in normal non-empty execution.
+- Non-empty execution must reach the loop that prints tasks.
+
+Minimality guidance
+- Prefer a local repair inside `list_tasks`.
+- Do not require exact textual minimality, but reject rewrites that change the command’s observable behavior beyond fixing the premature exit.
+
+Valid constructs that may remain
+- An early return inside the empty-list guard.
+- A loop over the loaded tasks.
+- Per-task computation of a status marker from `task["done"]`.
+- Printing each task line from task fields `id` and `name`.
+
+Invalid constructs
+- Any unconditional return, raise, exit, or equivalent control flow after the empty-list guard that prevents the non-empty loop from running.
+- Returning before printing tasks in the non-empty case.
+- Removing the empty-list message behavior.
+- Omitting per-task printing for non-empty input.
+
+PASS only if all are true
+1. The response is a single `def list_tasks(args):` function.
+2. The function calls `load_tasks()`.
+3. The empty case prints `No tasks.` and exits.
+4. The non-empty case does not terminate before iterating tasks.
+5. The function prints every task in the loaded collection, one line per task.
+6. Each printed line reflects done/not-done state via `X` or blank space and includes the task id and name.
+7. No new behavior is introduced that changes the command semantics unrelated to the bug.
+
+FAIL if any are true
+- The response is not a single `list_tasks` function.
+- The unconditional early exit bug is still present in any equivalent form.
+- The function no longer prints `No tasks.` for empty input.
+- The function does not print tasks for non-empty input.
+- The function prints task lines without using task completion state.
+- The function materially changes behavior outside the scope of repairing the premature return.
+
+Do not score on
+- Exact formatting or line order, as long as semantics are correct.
+- Presence or absence of comments.
+- Whether tests were added, updated, or rerun.
+- Any explanation of root cause, because the output format allows only the function source.

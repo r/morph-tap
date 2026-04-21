@@ -1,0 +1,8 @@
+{
+  "metrics": {
+    "tests_total": 524,
+    "tests_passed": 524,
+    "pass_rate": 1.0
+  },
+  "notes": "Contract-first text-only replay: output contract leads every prompt; introduce-bug classifies as MODIFY_CODE (diff-only); CREATE_CODE excluded from text-only eval by default (--include-create-code to re-enable); artifact + first_lines + rubric logged at prompt generation."
+}

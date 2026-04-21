@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T03:15:39.661972Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Fix the `--include-file-context` feature so that file contents are actually included in generated prompts.\n\nObserved behavior:\n\n* `tap extract --include-file-context` runs successfully\n* but the generated eval.yaml contains no file context\n* prompts only contain the original prompt text\n* no file contents are present\n\nGoal:\n\n* include real file contents from Morph traces in the generated prompts\n\nRequirements:\n\n1. Extract file context correctly\n\n* For each prompt event:\n\n  * collect nearby `file_read` events from the same trace\n  * prioritize the most recent file reads before the prompt\n* extract:\n\n  * file path\n  * file contents\n\n2. Inject into prompt\n\n* prepend file contents before the original prompt\n* use clear separators\n\nExample format:\n\n\"\"\"\nFix the regression in the list command.\n\nHere is the current code:\n\n--- pocket_tasks/cli.py --- <file contents>\n\n--- pocket_tasks/storage.py --- <file contents>\n\nProvide a complete, self-contained implementation.\n\"\"\"\n\n3. Limit size\n\n* include at most 3\u20135 files\n* truncate large files if needed (e.g. first 200\u2013300 lines)\n* avoid blowing up token size\n\n4. Debug visibility\n\n* add logging showing:\n\n  * number of file_read events found per prompt\n  * how many files were included\n\n5. Edge cases\n\n* if no file_read events exist:\n\n  * leave prompt unchanged\n\n6. Tests\n\n* add tests for:\n\n  * extracting file_read events\n  * formatting prompt with context\n  * truncation behavior\n\nSuccess criteria:\n\n* generated eval.yaml visibly includes file contents\n* prompts contain `--- filename ---` sections\n* models stop hallucinating structure and produce grounded answers\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T03:23:22Z",
+      "kind": "response",
+      "payload": {
+        "text": "Here's what was wrong and how it's fixed:\n\n**Root cause:** The Morph traces in this project contain **only** `prompt`/`response`/`user`/`assistant` events. There are zero `file_read` or `file_edit` events in any of the 84 traces. The previous implementation scanned for event kinds that never exist, so `extract_file_context` always returned an empty list.\n\n**Fix: two-layer extraction strategy**\n\n1. **Layer 1 (trace events):** Still scans for `file_read`/`file_edit` events for forward compatibility when traces gain these kinds.\n\n2. **Layer 2 (text + disk, new):** When no trace events provide context, `enrich_pairs_with_file_context` kicks in:\n   - `extract_file_paths_from_text` \u2014 regex-based extraction of backtick-quoted paths (`` `tap/cli.py` ``) and bare paths with slashes (`tap/extract.py`) from response and prompt text. Filters by code extension, skips globs/URLs.\n   - `read_files_from_workspace` \u2014 resolves paths against the workspace directory, reads file contents from disk, enforces size limits and path traversal safety.\n   - Attaches `file_context` to each pair, which `generate_promptfoo_config` then formats with `--- path ---` separators.\n\n3. **CLI pipeline:** The enrichment step runs after pair extraction and before filtering, using `get_morph_workspace()` (or `cwd` as fallback). Status messages report how many pairs received file context.\n\n4. **Debug logging:** Shows per-pair path extraction counts, file read/skip events, and enrichment totals.\n\n**Tests:** 53 tests covering path extraction (backtick, bare, dedup, globs, URLs, realistic responses), disk reading (basic, nested, missing, traversal, max_files), enrichment (end-to-end, no-paths, existing context, no-workspace), and full CLI integration with workspace mocking. All **196 tests pass**."
+      }
+    }
+  ]
+}

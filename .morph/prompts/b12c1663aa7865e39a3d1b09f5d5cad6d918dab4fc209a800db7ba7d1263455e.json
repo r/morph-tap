@@ -1,0 +1,1 @@
+{"type":"blob","kind":"prompt","content":{"message_count":2,"response":"Committed as `24f1be8` on `main`:\n\n> **Add file context extraction from Morph traces for grounded eval prompts**\n\n9 files changed, 673 insertions, 10 deletions. Remaining untracked files are `.morph/*` artifacts and eval YAML scratch files.","text":"commit","timestamp":"2026-04-17T03:13:25.292583+00:00"}}

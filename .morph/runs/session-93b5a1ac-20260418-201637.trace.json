@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-18T20:03:59.464421Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Fix tap\u2019s agentic replay context slicing so each generated eval case only includes context from the correct turn and does not leak future session state.\n\nProblem:\nThe new replay header is better, but the generated `eval-qwen.yaml` is still unfair because prompts include future artifacts from later steps in the same broader workflow.\n\nEvidence from current generated eval:\n\n* The \u201cCreate a minimal Python CLI task manager...\u201d prompt still includes later outputs like:\n\n  * `zsh:1: command not found: python`\n  * `Added task 3: Buy groceries`\n  * list/done outputs\n  * reasoning about refactoring test file path handling\n* That means the context bundle is not scoped to the original turn boundary.\n\nGoal:\nFor each extracted pair, include only the events that belong to that user turn up to the final assistant response chosen for that turn.\n\nRequirements:\n\n1. Define the turn boundary correctly\n\n* start at the selected `user` event\n* end at the final assistant response for that same turn\n* do not include later events from subsequent steps or continuation prompts\n\n2. Build agentic context only from events inside that turn span\n\n* relevant file edits/reads inside the span\n* relevant tool results inside the span\n* relevant reasoning inside the span\n* no future leakage\n\n3. Preserve pair extraction logic\n\n* keep the current robust extraction of 3 pairs\n* only change the context slicing for replay enrichment\n\n4. Add tests\n\n* a trace with one user turn followed by later unrelated events should not leak those later events into the earlier replay prompt\n* the \u201ccreate\u201d case should not include later bug/fix outputs\n* the \u201cintroduce bug\u201d case should not include later fix outputs\n* the \u201cfix bug\u201d case should only include context from the fix turn\n\n5. Validate on the real pocket-tasks traces\n   After regenerating `eval-qwen.yaml`, the first prompt must not include:\n\n* `Added task 3: Buy groceries`\n* `Marked task 1 as done`\n* reasoning about fixing test-file path handling\n\nSuccess criteria:\n\n* replay prompts are turn-scoped\n* no future-state contamination\n* regenerated Qwen eval is a fairer replay of the original OpenCode workflow\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-18T20:16:37Z",
+      "kind": "response",
+      "payload": {
+        "text": "Session recorded. The fix is complete and validated against the real pocket-tasks traces: the \"create\" prompt no longer contains any of the forbidden smoke-test outputs (`Added task 3: Buy groceries`, `Marked task 1 as done`) or the rework reasoning about fixing test-file path handling \u2014 replaced by the agent's initial plan and final-state files."
+      }
+    }
+  ]
+}

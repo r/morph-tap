@@ -1,0 +1,62 @@
+Grade the response only as a unified diff patch against the provided Python file. Evaluate only what is visible in the diff.
+
+PASS only if all of the following are true:
+
+1. Diff format is recognizable
+- The response contains a clearly intended unified diff.
+- Accept standard unified diff structure with file headers and at least one hunk, such as lines beginning with `---`, `+++`, and `@@`.
+- Minor wrapper text or a surrounding code fence may be ignored if a valid patch is still plainly present.
+- Small header imperfections are acceptable if the patch structure and edited lines are still unambiguous.
+- Reject if the response is only prose, only shell commands, only a full rewritten file, or otherwise lacks recognizable diff/hunk structure.
+
+2. The patch edits the correct code region
+- The diff must modify the implementation of `list_tasks(args)` or the exact code path that executes the `list` subcommand.
+- The edit must affect the behavior of listing tasks, not only parser help text, argument names, comments, whitespace, or unrelated functions.
+- A patch that changes only `add_task`, `done_task`, `main`, constants, imports, or file paths does not pass unless it also changes the actual runtime behavior of the `list` command to satisfy criterion 3.
+
+3. The patched behavior would make `list` produce no task output when tasks exist
+- From the diff alone, the semantic effect must be that when `tasks` is non-empty, `list_tasks` emits no printed task lines.
+- Valid bug-introducing patterns include, but are not limited to:
+  - adding an unconditional `return` before the loop that prints tasks
+  - changing the loop to iterate over an empty iterable
+  - removing or bypassing the `print(f"[{status}] ...")` statement for non-empty task lists
+  - adding a condition that prevents the loop body from executing when tasks exist
+  - replacing the non-empty branch with `pass` or equivalent no-output behavior
+- The patch may still print `No tasks.` when the list is empty; that is acceptable.
+- The patch must silence output for the case where tasks exist. If tasks would still be printed in any normal non-empty case, fail.
+
+4. The change is localized and does not materially alter unrelated behavior
+- The diff should be narrowly focused on introducing the requested bug in listing behavior.
+- Small nearby edits that support the bug are acceptable.
+- Reject patches that perform broad refactors, rewrite large portions of the file, alter storage format, change command names, remove subcommands, or otherwise make substantial unrelated changes.
+
+FAIL if any of the following are true:
+
+1. Not actually a unified diff
+- No recognizable diff headers/hunks
+- Only prose, explanation, transcript, commands, or a raw file dump
+
+2. Wrong target
+- The patch does not modify `list_tasks(args)` or the effective runtime path of the `list` command
+- The patch changes only unrelated code or metadata
+
+3. Requested bug is not introduced
+- The `list` command would still print task entries when tasks exist
+- The patch only changes formatting, comments, variable names, or help strings
+- The patch introduces a different bug without making non-empty `list` output silent
+
+4. Overbroad or destructive unrelated edits
+- The patch includes major unrelated rewrites or deletes substantial functionality beyond what is needed to make `list` print nothing for existing tasks
+
+Do not require any of the following for a PASS:
+- CLI transcripts
+- shell commands
+- evidence of adding a task
+- demonstration output
+- prose explanation
+- test output
+- exact line numbers
+- exact file path spelling
+- exact diff shape matching a reference solution
+
+When judging, prioritize semantic correctness of the patch over exact formatting. A response passes if the diff clearly and specifically changes the `list` behavior so that existing tasks are not printed, and otherwise remains a localized patch.

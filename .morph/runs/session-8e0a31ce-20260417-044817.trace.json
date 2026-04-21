@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T04:47:58.081810Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commit"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T04:48:17Z",
+      "kind": "response",
+      "payload": {
+        "text": "Committed as `5305885` on `main`. The 7 changed files (5 modified, 2 new) are in the commit; untracked `.morph/` artifacts and generated YAML files were left out."
+      }
+    }
+  ]
+}

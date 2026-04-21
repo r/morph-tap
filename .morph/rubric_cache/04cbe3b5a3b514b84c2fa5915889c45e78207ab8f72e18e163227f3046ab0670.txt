@@ -1,0 +1,58 @@
+Evaluate the submission as a code patch for the existing program, not as a prose answer. Score PASS only when the response contains a recognizable unified-diff-style patch and the patch semantically corrects the buggy control flow so the list command can display tasks again.
+
+PASS only if all conditions below are satisfied:
+
+1. Patch form is present
+- The response must contain a clearly intended diff/patch, not just prose.
+- Accept any recognizable unified diff structure, including common variants:
+  - standard headers such as `---`, `+++`, and one or more `@@` hunks
+  - git-style paths such as `a/file.py` and `b/file.py`
+  - slightly malformed but still clearly patch-like hunks
+  - surrounding prose or code fences, if an actual patch is still present
+- Reject if the response is only explanation, only a full rewritten file, or only code snippets with no diff markers or patch structure.
+
+2. The patch modifies the code path responsible for listing tasks
+- The patch must edit `list_tasks` itself or the directly equivalent code path that implements the `list` command output.
+- A patch that changes only tests, documentation, comments, unrelated helpers, or unrelated commands fails.
+- A patch that edits many files may still pass only if the listing bug is actually corrected in the runtime code.
+
+3. The incorrect early exit is removed or neutralized
+- Before the fix, the buggy behavior is that `list_tasks` exits before reaching the printing loop or printing logic.
+- The patch must remove, relocate, guard, or otherwise change that premature exit so that when tasks exist, execution reaches the code that prints them.
+- Valid fixes include:
+  - deleting an unconditional `return` that occurs before the print loop
+  - moving the `return` to after printing
+  - changing the condition so the function returns only for the empty-task case
+  - restructuring the branch so non-empty task lists execute the print logic
+- Invalid fixes include:
+  - leaving the premature `return` reachable for non-empty task lists
+  - changing formatting or variable names without altering the control flow
+  - adding prints elsewhere while the original early exit still prevents normal listing behavior
+
+4. Behavior after the patch is correct for non-empty task lists
+- After applying the patch, if tasks are present, `list_tasks` must iterate over them or otherwise print them as intended.
+- The patch must preserve the ability to return early only in cases where listing should not occur, such as an empty collection, if that was the original intended behavior.
+- The patch fails if non-empty task lists would still produce no output.
+
+5. The patch does not introduce unrelated semantic changes that alter the task beyond the bug fix
+- Small related edits are allowed, such as adjusting a nearby condition or adding a closely related test.
+- Do not require the patch to match any reference diff exactly.
+- Do not fail solely for extra explanation, extra test edits, path differences, line-number differences, or minor diff-format quirks.
+- Fail if the submission performs a broad refactor or changes unrelated program behavior in a way not needed to restore listing output.
+
+Explicit PASS examples:
+- A diff that removes an unconditional `return` immediately before the loop that prints tasks.
+- A diff that changes `if tasks: return` to `if not tasks: return` when the loop below prints tasks.
+- A diff that moves the print loop above the return so non-empty tasks are printed and empty-task behavior remains sensible.
+
+Explicit FAIL examples:
+- A prose description of the fix with no patch.
+- A full replacement file with no diff markers.
+- A diff that only changes tests.
+- A diff that edits `list_tasks` comments but leaves the early return in place.
+- A diff that adds output code somewhere else but still returns before the listing code runs for non-empty tasks.
+- A diff that changes unrelated commands while never touching the listing execution path.
+
+Scoring rule:
+- PASS if and only if the response is a recognizable patch and the patched runtime code would allow `list_tasks` to print tasks for non-empty input by eliminating the premature exit in the listing path.
+- Otherwise FAIL.

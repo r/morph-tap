@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T04:02:45.350811Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commmit"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T04:03:02Z",
+      "kind": "response",
+      "payload": {
+        "text": "Committed as `64ffbd5` \u2014 \"Add diff-aware judging and patch mode for code-edit evaluation\". Working tree is clean."
+      }
+    }
+  ]
+}

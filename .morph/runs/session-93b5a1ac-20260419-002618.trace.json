@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-19T00:21:38.431578Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Adjust tap\u2019s agentic replay file inclusion policy.\n\nGoal:\nFor small relevant files, include the full file contents in the replay prompt instead of truncating them. Truncation has hidden critical bug/fix lines and made the eval less faithful.\n\nRequirements:\n\n1. For selected relevant files, include full contents when the file is below a reasonable threshold (for example 250-400 lines or a sensible character limit).\n2. For larger files, still use targeted snippets around the relevant region.\n3. Prefer exact `file_edit` or `file_read` content for the turn.\n4. Do not include unrelated files just because they are small.\n5. Keep tool output and reasoning selective; do not make those full by default.\n6. Add tests ensuring the pocket-tasks bug line is preserved in the fix prompt and that small files are not truncated unnecessarily.\n\nSuccess criteria:\n\n* `__main__.py` and similar small files appear in full in the replay prompt\n* critical bug/fix lines are not lost\n* prompt quality improves without dumping unrelated context\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-19T00:26:18Z",
+      "kind": "response",
+      "payload": {
+        "text": "Summary:\n\n**Policy:** selected small files (<= 16 KB / ~400 lines) render in FULL; files above the threshold fall back to a line-aligned window around the edit anchor (`oldString` from the `file_edit`); unrelated files are never swept in.\n\n**Key changes:**\n\n- `DEFAULT_MAX_FILE_CONTENT_CHARS` bumped to **16 KB** in both `tap/replay.py` and `tap/morph_adapter.py`; `DEFAULT_MAX_CONTEXT_CHARS` to 32 KB.\n- `format_agentic_prompt` now renders `file_edits` with `max_file_content_chars` (not the 400-char per-item budget) \u2014 this was the regression that clipped newly-created scaffolds.\n- New `_windowed_snippet` in `morph_adapter`: when a file exceeds the threshold, extracts a \u00b140-line window around the first match of the edit anchor and emits `# ... (lines N..M elided)` markers. The adapter tracks a minimal `anchors: dict[path, str]` map populated from each `file_edit.payload.input.oldString`.\n- Selection logic unchanged \u2014 only files that already passed the phase-aware relevance + per-path priority filter reach the renderer.\n- Tool outputs and reasoning keep the short per-item budget; they remain selective.\n\n**Regression tests added** (`tests/test_replay_file_inclusion_policy.py`, 8 tests):\n\n- `TestFixPromptPreservesBuggyLine` \u2014 `return  # BUG: exits before printing tasks` AND the file tail (`def done_task`, `if __name__ == \"__main__\"`) both present.\n- `TestLargeFileWindowedSnippet` \u2014 a synthetic >36 KB file yields a snippet that contains the anchor + elision markers.\n- `TestDefaultThresholds` \u2014 adapter default \u2265 formatter default so content isn't re-clipped.\n- `TestUnrelatedFilesNotIncluded` \u2014 uninvolved files stay out.\n\n**Full suite: 456/456 passing** (up from 448).\n\n**`eval-qwen.yaml` regenerated:**\n\n- CREATE prompt: `__main__.py` in full (69 lines, 1786 chars \u2014 `def list_tasks`, `def done_task`, `def main` all visible); `test_task_manager.py` (43 lines) also in full.\n- MODIFY prompt: clean pre-bug `__main__.py` in full; no `# BUG` leak.\n- FIX prompt: buggy `__main__.py` in full \u2014 `return  # BUG: exits before printing tasks` visible before the for-loop and the file tail visible after.\n\nNo `(truncated)` marker in any of the three prompts."
+      }
+    }
+  ]
+}

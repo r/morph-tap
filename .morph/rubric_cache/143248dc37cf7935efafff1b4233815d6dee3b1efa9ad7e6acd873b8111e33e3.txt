@@ -1,0 +1,40 @@
+PASS only if all of the following are true:
+
+1. Patch format is recognizable as a unified diff.
+- The response contains diff structure that clearly indicates file edits, such as file headers (`---` and `+++`) and at least one hunk header (`@@`), or an unmistakable equivalent unified-diff layout.
+- Minor wrapper text or a surrounding code fence may be ignored if a valid patch is present.
+- Reject only when the response is not meaningfully a diff patch.
+
+2. The patch edits the bug location, not only unrelated code.
+- The diff must modify the file/function/branch responsible for the broken `list_tasks` behavior, or the directly connected `list` command path that determines whether task lines are printed.
+- A patch that changes only tests, documentation, comments, formatting, imports, unrelated helpers, or other commands fails.
+
+3. The patch removes the control-flow defect that prevents printing.
+- The diff must eliminate or alter the unconditional or wrongly placed early exit in `list_tasks` (or the exact equivalent control-flow mistake in the same execution path).
+- Valid fixes include removing the premature `return`, moving it so it no longer runs before the print loop, changing the guarding condition so the print loop executes when tasks exist, or otherwise restructuring the same local logic so iteration/printing is reachable for non-empty task lists.
+- Invalid fixes include edits that leave an unconditional early return before the print loop, preserve an equivalent short-circuit, or merely rename/reformat code without changing reachability.
+
+4. The resulting behavior implied by the patch is correct for non-empty task lists.
+- After applying the patch, when tasks exist, the code path in `list_tasks` must reach the loop or print statements that output task entries.
+- A patch fails if the diff still implies that non-empty lists produce no printed task lines.
+- A patch also fails if it changes behavior to print only some tasks, prints in the wrong branch, or otherwise keeps the main listing behavior unreachable for the normal non-empty case.
+
+5. The edit is localized and does not introduce unrelated behavioral changes.
+- The patch should be confined to the logic needed to restore listing behavior, with only small adjacent adjustments that are necessary for the fix.
+- Small related test edits are acceptable but not required.
+- Fail if the patch performs a broad refactor, rewrites large unrelated sections, changes external interfaces unnecessarily, or alters unrelated command behavior.
+
+6. The patch does not replace the bug with a different obvious defect in the same path.
+- Fail if the diff introduces a new local error that would clearly prevent listing from working, such as returning before printing under a different condition, deleting the print loop entirely, iterating over the wrong collection, or changing the branch so empty and non-empty cases are inverted.
+
+Formatting tolerances:
+- Do not require exact file paths, exact line numbers, exact hunk counts, or byte-for-byte match to any reference patch.
+- Accept `a/...` and `b/...` paths, absolute or relative paths, omitted hunk counts, and minor malformed-but-clear unified diff syntax.
+- Do not require prose, explanations, test output, CLI output, or any evidence outside the diff itself.
+
+FAIL if any of the following are true:
+- No recognizable unified diff patch is present.
+- The diff does not modify the `list_tasks` logic or directly connected listing path.
+- The premature-return/control-flow bug remains, or an equivalent short-circuit still prevents printing tasks.
+- The patch does not make printing reachable for non-empty task lists.
+- The patch is dominated by unrelated changes or introduces a new obvious defect in the listing path.

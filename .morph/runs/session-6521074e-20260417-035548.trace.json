@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-17T03:55:31.762530Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "commit"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-17T03:55:48Z",
+      "kind": "response",
+      "payload": {
+        "text": "Committed as `5528f06` \u2014 \"Replace strict LLM judge rubric with softer holistic rubric\". Working tree is clean (only untracked `.morph/` and eval files remain)."
+      }
+    }
+  ]
+}

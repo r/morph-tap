@@ -1,0 +1,23 @@
+{
+  "type": "trace",
+  "events": [
+    {
+      "id": "evt_prompt_0",
+      "seq": 0,
+      "ts": "2026-04-18T22:46:32.393050Z",
+      "kind": "prompt",
+      "payload": {
+        "text": "Fix tap\u2019s agentic replay snippet extraction. The current generated eval prompts are still malformed.\n\nEvidence from the current generated `eval-qwen.yaml`:\n\n1. The \u201cFix the bug in the list command\u201d prompt includes an incomplete file snippet:\n   it stops at:\n\n   def list_tasks(args):\n   tasks = load_tasks()\n   if not tasks:\n   print(\"No tasks.\")\n   return\n   for task in tasks:\n\n   This omits the actual buggy line (`return  # BUG: exits before printing tasks`) that appears in the original Morph trace.\n\n2. The \u201cIntroduce a bug\u2026\u201d prompt includes a file snippet that already contains a bugged version of the function, so the replay prompt is not aligned with the actual turn boundary.\n\nGoal:\nMake the replay prompt include the correct, contiguous snippet from the relevant file state for that turn.\n\nRequirements:\n\n1. For replay prompts, prefer the exact `file_edit.new_content` for the most relevant edit in the turn\n\n* If a turn contains a `file_edit` touching the target file, use that edited content as the snippet source\n* Do not reconstruct the snippet from a later or partial file state unless necessary\n\n2. If using file reads, preserve contiguous context\n\n* include enough surrounding lines to capture the actual bug/fix site\n* do not truncate before the decisive line\n* do not stop at `for task in tasks:` if the important line is immediately after\n\n3. Align snippet selection to the turn intent\n\n* \u201cintroduce bug\u201d should show the edit state relevant to introducing the bug\n* \u201cfix bug\u201d should show the buggy state that the model is supposed to fix, not an incomplete or partially cleaned version\n\n4. Add validation/logging\n   For each replay prompt, log:\n\n* which event supplied the file snippet\n* whether it came from `file_edit` or `file_read`\n* which file path was chosen\n* how many lines/chars were included\n\n5. Add regression tests\n\n* For the pocket-tasks fix case, assert that the replay prompt includes the actual buggy line\n* For the introduce-bug case, assert the prompt represents the correct stage of the workflow\n* Ensure snippets are contiguous and not cut off before the key line\n\nSuccess criteria:\n\n* regenerated `eval-qwen.yaml` shows the real bug line in the fix prompt\n* introduce/fix prompts match the actual recorded turn state\n* replay prompts are faithful enough to judge model behavior fairly\n"
+      }
+    },
+    {
+      "id": "evt_response",
+      "seq": 1,
+      "ts": "2026-04-18T23:02:25Z",
+      "kind": "response",
+      "payload": {
+        "text": "The task is complete. To recap what was delivered:\n\n**Root cause identified**: the agentic snippet extractor was using `file_edit.payload.new_content` \u2014 a *partial region* of the post-edit state. For fix-bug turns this cut off the snippet before the buggy line; for introduce-bug turns it leaked the agent's bug into the replay prompt.\n\n**Fixes in `tap/morph_adapter.py`**:\n- Added `_extract_edit_input_strings` to parse the `oldString`/`newString` JSON in `file_edit.payload.input`.\n- Added `_extract_file_content_from_tool_result` to parse OpenCode's `<path>\u2026<content>\\nN: line\u2026</content>` markup for full file state, stripping the line-number prefix.\n- Reworked per-path snippet selection with a 4-tier priority (read state \u2192 first-creation new_content \u2192 oldString \u2192 fallback new_content), with earliest-wins for starting-state tiers.\n- Phase-boundary truncation now skips \"verify\"-style markers when more `file_edit`s follow (bug-trace iterative refinement now survives).\n- Raised `max_file_content_chars` in both extractor and formatter (`4000`) so realistic ~2 KB source files render contiguously.\n- Per-snippet observability log: `event=agentic_file_snippet path=\u2026 source=\u2026 source_idx=\u2026 chars=\u2026 lines=\u2026`.\n\n**Validation on real pocket-tasks traces**:\n- Fix prompt now shows the full 70-line pre-fix file with `return  # BUG: exits before printing tasks` clearly present before the `for task in tasks:` line.\n- Introduce-bug prompt shows the full 69-line clean pre-bug file \u2014 no `# BUG` leak.\n- Create prompt still shows the created scaffolds.\n\n**Tests**: 17 new regression tests in `tests/test_replay_file_snippet.py`, 3 pre-existing tests updated to match the new \"pre-edit state wins\" contract. Full suite 415/415 passing. Metrics recorded via `morph_record_eval` with `pass_rate: 1.0` and all user-spec assertions at 1."
+      }
+    }
+  ]
+}

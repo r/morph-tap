@@ -1,0 +1,1 @@
+{"type":"blob","kind":"prompt","content":{"message_count":2,"response":"Committed as `43dd35f` on `main`:\n\n> **Fix --include-file-context to extract paths from responses and read from disk**\n\n6 files changed, 563 insertions, 26 deletions. Only untracked `.morph/*` artifacts remain.","text":"commit","timestamp":"2026-04-17T03:25:20.927026+00:00"}}

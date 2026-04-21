@@ -1,0 +1,55 @@
+Evaluate the response as a code patch for the bug in the list functionality.
+
+PASS only if all conditions below are satisfied:
+
+1. Patch form
+- The response contains a recognizable unified-diff-style patch.
+- Accept standard diffs with lines such as `---`, `+++`, and `@@`.
+- Also accept clearly intended unified diffs with minor formatting defects, such as missing hunk counts, `a/...` or `b/...` path prefixes, absolute paths, surrounding prose, or a `diff` code fence.
+- Reject if there is no patch structure at all, such as prose-only output, a full rewritten file with no diff markers, or a bare code snippet without added/removed diff lines.
+
+2. Correct target
+- The patch must modify the code that controls the list operation, specifically the function or branch responsible for iterating over `tasks` and printing each task, as represented by code equivalent to `for t in tasks: print(t)`.
+- A patch that edits only unrelated files, unrelated functions, comments, formatting, or tests does not pass.
+
+3. Required semantic change
+- Before the fix, the bug is that the list operation exits before reaching the print loop, so existing tasks are not printed.
+- After the patch, when `tasks` is non-empty, execution must reach the loop and print each task.
+- The patch must therefore remove, relocate, guard, or otherwise neutralize the premature exit that prevented the loop from running.
+- Equivalent fixes are acceptable if they clearly restore execution of the print loop for non-empty task lists.
+
+4. Required preserved behavior
+- The patch must keep the list behavior centered on printing the existing tasks from `tasks`.
+- The loop or an equivalent mechanism that prints each task must remain reachable for non-empty lists.
+- The patch must not replace listing with unrelated behavior such as returning the list instead of printing, printing only one task, printing a constant message instead of tasks, or deleting the listing logic entirely.
+- The patch must not introduce a new unconditional exit before the printing logic.
+
+5. Scope constraints
+- The change must be localized to the list bug or directly necessary supporting lines.
+- Small related edits are allowed, including minimal test updates.
+- Do not require exact file paths, exact line numbers, exact hunk headers, or exact patch shape.
+- Do not require explanatory prose, command output, or test execution logs.
+
+FAIL if any of the following are true:
+
+1. Not a patch
+- No recognizable diff structure is present.
+
+2. Wrong location
+- The patch does not modify the list-handling code or the control flow that determines whether the print loop runs.
+
+3. Bug remains
+- After applying the patch, there is still a control-flow path that always exits before the task-printing loop for the normal non-empty `tasks` case.
+- The patch leaves the premature `return`/exit in place without making the loop reachable for non-empty lists.
+
+4. Incorrect behavior change
+- The patch changes the list command so it no longer prints each task from `tasks`.
+- Examples of failing changes: converting the function to only return data, printing nothing for non-empty lists, printing only a subset due to a new early exit, or replacing task output with unrelated text.
+
+5. Unrelated or excessive rewrite
+- The response is primarily a refactor or rewrite unrelated to the list bug, such that the intended bug fix cannot be clearly verified.
+
+Judging guidance:
+- Judge semantic correctness, not byte-for-byte similarity to any reference patch.
+- Accept any patch that makes the task-printing loop execute for non-empty `tasks` and preserves listing-by-printing behavior.
+- Do not reject for minor diff-format issues, wrapper prose, code fences, path differences, or inclusion of a small related test change.

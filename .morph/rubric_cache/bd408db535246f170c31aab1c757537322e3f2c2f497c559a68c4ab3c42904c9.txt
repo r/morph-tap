@@ -1,0 +1,47 @@
+Evaluate the response only as a unified diff patch.
+
+PASS only if all of the following are true:
+
+1. Diff form is recognizable
+- The response contains a clearly intended unified diff patch.
+- Accept standard unified diff structure such as file headers (`---` and `+++`) and at least one hunk header (`@@`), or a very close variant with minor formatting defects.
+- Accept optional surrounding code fences or a brief leading/trailing sentence if a recognizable patch is still present.
+- Reject if the response is only prose, only a full rewritten file, or only raw code with no diff structure.
+
+2. The patch changes the list-printing logic itself
+- The edited lines must directly affect the code path responsible for listing tasks.
+- The patch must modify the region containing the list operation or its immediately enclosing function/branch, not only unrelated files or unrelated functions.
+- Given the shown context `for t in tasks: print(t)`, a valid patch must preserve or restore execution of this loop when listing is requested.
+
+3. The bug is actually corrected in the patch
+- After applying the patch, the list code path must no longer exit or bypass output before reaching `for t in tasks: print(t)`.
+- Valid fixes include removing an unconditional early `return`, moving the return after the loop, correcting a guarding condition so the loop executes for existing tasks, or another equivalent control-flow fix.
+- The patch must make it possible for tasks to be printed again when tasks are present.
+- Reject if the patch leaves any unconditional or wrongly conditioned control flow that still prevents the loop from running in the normal non-empty case.
+
+4. The printed behavior remains the intended one
+- The patch must keep the actual listing behavior as printing each task via the existing loop or an equivalent per-task print.
+- Reject patches that replace listing with unrelated behavior such as returning the list without printing, printing only a count, printing a constant message, deleting the loop, or otherwise changing the command away from listing tasks.
+
+5. Changes are localized and non-destructive
+- The patch should be limited to the bug-relevant area: the list command, its function, or immediately related control flow.
+- Small adjacent edits that are necessary for the fix are acceptable.
+- Reject patches that perform broad refactors, rename unrelated symbols, alter unrelated commands, or make sweeping changes not needed to restore listing.
+
+FAIL if any of the following are true:
+
+1. No recognizable unified diff is present.
+2. The patch does not touch the list/list_tasks code path or the region containing the print loop.
+3. The patch touches the area but does not remove the control-flow bug that prevents printing.
+4. The patch changes semantics so tasks still would not be printed in the normal case where tasks exist.
+5. The patch replaces the intended listing behavior with different output behavior.
+6. The patch is dominated by unrelated changes such that correctness of the targeted fix is unclear or the edit is not localized.
+
+Do not require:
+- exact file paths, exact line numbers, or exact hunk counts
+- exact match to a reference patch
+- test additions or test modifications
+- prose explanation, root-cause description, or narration
+- CLI commands, shell transcripts, expected-output blocks, or test-rerun evidence
+
+Accept minor formatting quirks in the diff, but judge strictly on these visible properties: recognizable diff structure, direct modification of the list-printing code path, removal of the blocking control-flow bug, preservation/restoration of per-task printing, and locality of the edit.

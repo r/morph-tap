@@ -1,0 +1,10 @@
+{
+  "metrics": {
+    "tests_total": 578,
+    "tests_passed": 578,
+    "pass_rate": 1.0,
+    "rubric_refiner_tests_total": 31,
+    "rubric_refiner_tests_passed": 31
+  },
+  "notes": "Output-format-aware rubric refinement: refiner is now told which response shape the prompt's output contract allows (unified_diff / function_only / source_files / diagnosis_plus_snippet) and which evidence it must not require (CLI transcripts, test rerun confirmations, prose, expected-output blocks, full-file dumps). Cache key includes format + prohibitions so different contracts produce distinct refinements. Added dedicated regression tests in tests/test_rubric_refiner.py covering the prohibitions table, the refinement prompt shape per format, cache isolation, and generate_promptfoo_config piping."
+}
