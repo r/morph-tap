@@ -1,12 +1,12 @@
 # tap
 
-**tap** extracts real prompts from [Morph](https://github.com/morph-labs/morph) traces and generates [promptfoo](https://www.promptfoo.dev/) evaluation suites. Instead of hand-writing test cases, you benchmark models on prompts that actually appeared in your workflow.
+**tap** extracts real prompts from [Morph](https://r.github.io/morph) traces and generates [promptfoo](https://www.promptfoo.dev/) evaluation suites. Instead of hand-writing test cases, you benchmark models on prompts that actually appeared in your workflow.
 
 ## Prerequisites
 
 - Python 3.11+
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended) or another Python environment manager
-- [morph](https://github.com/morph-labs/morph) CLI installed and on your `PATH`
+- [morph](https://r.github.io/morph) CLI installed and on your `PATH`
 - [promptfoo](https://www.promptfoo.dev/docs/installation/) installed (for running evaluations)
 
 ## Installation
