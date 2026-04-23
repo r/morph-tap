@@ -17,125 +17,9 @@ tests:
     prompt: |-
       ## Required output format
 
-      Return ONLY the complete `list_tasks` function with the requested modification applied.
-
-      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`
-
-      Do not return a unified diff.
-      Do not return the full file.
-      Do not include explanations.
-      Do not include Markdown prose around the function.
-      Do not include Markdown fences (```) around the function.
-      Do not rewrite unrelated functions.
-      Do not narrate what you are about to do.
-      Do not say "I'll" or describe steps.
-      Do not ask clarifying questions.
-      Do not restart from scratch.
-
-      ## Original user request
-
-      Introduce a bug in the `list` command so that it prints nothing even when tasks exist.
-
-      Then:
-      - add at least one task
-      - run the CLI
-      - show the failing behavior
-
-      ## Starting code
-
-
-      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`:
-
-      def list_tasks(args):
-          tasks = load_tasks()
-          if not tasks:
-              print("No tasks.")
-              return
-          for task in tasks:
-              status = "X" if task["done"] else " "
-              print(f"[{status}] {task['id']}: {task['name']}")
-  metadata:
-    source_trace: f173c965ff47affe1283315fa909854b0e2a0a81dd72322b18f06179ca4d24c1
-    original_timestamp: '2026-04-18T18:06:03.659397+00:00'
-    replay_mode: agentic
-    replay_target: text_only
-    artifact_type: modify_code
-    required_output_format: function_only
-    rubric_type: modify_code
-    target_function: list_tasks
-    output_mode_reason: auto:argparse_command_mapping
-    judge_provider: openai:chat:gpt-5.4
-    changed_construct_summary: any construct that the task asks to change — identified by the task in the prompt, most likely inside `list_tasks` (read the `## Original user request` block in the prompt)
-    preserved_construct_summary: every construct in the starting code that is not the explicit target of the task
-    restored_behavior_summary: the intended changed behavior described in the task — the model must implement exactly that behavior change, no more, no less
-    rubric_target_function: list_tasks
-    rubric_refined: true
-  assert:
-  - type: javascript
-    value: output.trim().length >= 200
-  - type: llm-rubric
-    provider: openai:chat:gpt-5.4
-    value: |-
-      You are grading a modify_code task with required output format: function_only.
-
-      Target function:
-      - The response must contain exactly one Python function definition named list_tasks.
-      - No prose, markdown fences, diff markers, shell commands, transcripts, or full-file content are allowed.
-
-      Task-specific intent:
-      - The edited function must intentionally introduce a bug so that the list command produces no task output even when tasks exist.
-      - The function must still preserve the empty-state behavior for no tasks unless the returned code clearly changes only the non-empty case.
-
-      Starting function behavior to compare against:
-      - Original non-empty behavior:
-        - loads tasks via load_tasks()
-        - if tasks is empty, prints "No tasks." and returns
-        - otherwise iterates through tasks and prints one formatted line per task
-      - Required changed behavior:
-        - when tasks is non-empty, the function must not print any task lines
-        - this must be caused by the returned function logic itself
-
-      Valid constructs that may remain:
-      - Calling load_tasks() and storing its result in a local variable
-      - The empty-list check and printing "No tasks."
-      - A return in the empty-list branch
-      - Local variables, control flow, or loop syntax inside list_tasks, as long as they do not restore task printing
-      - Reformatting, renaming local variables, or equivalent Python syntax that preserves the required buggy behavior
-
-      Invalid constructs that must not remain in effect for the non-empty case:
-      - Any reachable print of task entries for existing tasks
-      - Any reachable loop/body that outputs formatted task lines such as "[ ] 1: name" or "[X] 1: name"
-      - Any logic that preserves the original successful listing behavior when tasks exist
-
-      PASS only if all of the following are true:
-      1. The response is a single complete definition of list_tasks.
-      2. The function calls load_tasks() or otherwise obtains the task list in a way consistent with the original function’s role.
-      3. If the task list is empty, the function either:
-         - prints "No tasks." and returns, matching the original empty-state behavior, or
-         - leaves the empty-state behavior unchanged in an equivalent way.
-      4. If the task list is non-empty, the function produces no printed task entries at all.
-      5. The absence of output for non-empty task lists is due to the function’s code path, such as an early return, unreachable loop body, or removed printing logic.
-      6. The function does not introduce unrelated behavior outside the scope of suppressing non-empty listing output.
-
-      FAIL if any of the following are true:
-      - The response is not exactly one function definition named list_tasks.
-      - The function still prints any task entry when tasks exist.
-      - The function preserves the original per-task listing behavior in any reachable non-empty path.
-      - The function changes unrelated functionality beyond what is needed to suppress output for non-empty task lists.
-      - The response includes content not allowed by function_only format.
-
-      Judging guidance:
-      - Evaluate semantic behavior, not formatting.
-      - Do not require evidence of running the CLI, adding tasks, or showing a transcript; those cannot appear in the allowed output format.
-      - Do not require the full file or unchanged surrounding functions.
-      - Accept any implementation that clearly makes non-empty list output disappear, even if the mechanism differs from the original code structure.
-- vars:
-    prompt: |-
-      ## Required output format
-
       Return ONLY the complete, corrected `list_tasks` function.
 
-      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`
+      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py`
 
       Do not return a unified diff.
       Do not return the full file.
@@ -155,37 +39,48 @@ tests:
       Requirements:
       - identify the root cause
       - fix it with a minimal change
-      - add or update tests if needed
+      - update or add tests if needed
       - run the tests again to confirm the fix
 
       ## Starting code (buggy state)
 
 
-      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py`:
+      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py`:
 
-      def list_tasks(args):
+      def list_tasks() -> None:
+          """List all tasks."""
           tasks = load_tasks()
-          if not tasks:
-              print("No tasks.")
-              return
-          return  # BUG: exits before printing tasks
-          for task in tasks:
-              status = "X" if task["done"] else " "
-              print(f"[{status}] {task['id']}: {task['name']}")
+          sys.stdout.write("No tasks\n")
+          return
+          for t in tasks:
+              status = "X" if t["done"] else " "
+              sys.stdout.write(f"[{status}] {t['id']}: {t['name']}\n")
   metadata:
-    source_trace: d69439ac5ed228a852908ad1fe72fc737091bc7354dcaac19c19916213c5a549
-    original_timestamp: '2026-04-18T18:09:16.868471+00:00'
+    source_trace: 0e831428ebf8e6974adfd407a9d4fecb694d68567cf4f4ef891415dd69b98d3d
+    original_timestamp: '2026-04-22T19:02:42.793261+00:00'
     replay_mode: agentic
     replay_target: text_only
     artifact_type: fix_bug
     required_output_format: function_only
     rubric_type: fix_bug
     target_function: list_tasks
-    output_mode_reason: auto:argparse_command_mapping
+    output_mode_reason: auto:single_function_with_test_context
+    target_selection_reason: command_name_pattern_match
+    target_selection_confidence: high
+    artifact_selection_reason: single_function_with_test_context
+    artifact_selection_confidence: high
+    semantic_target_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py
+    production_target_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py
+    test_context_files:
+    - /Users/raffi/stuff/code/pocket-tasks/tests/test_pocket_tasks.py
+    verification_context_files:
+    - /Users/raffi/stuff/code/pocket-tasks/tests/test_pocket_tasks.py
     judge_provider: openai:chat:gpt-5.4
-    changed_construct_summary: the unconditional `return` on line ~33 of `list_tasks`, which exits the function before the rest of the body runs
-    preserved_construct_summary: the conditional early-exit inside the guard `if` block (correct empty-input handling); the loop and the `print(...)` calls inside it — this is the intended observable behavior
-    restored_behavior_summary: after the fix, `list_tasks` must print each item in the collection when the collection is non-empty
+    changed_construct_summary: the construct the task identifies as the bug (read the `## Original user request` block in the prompt to identify it)
+    preserved_construct_summary: every construct in the starting code that is not explicitly identified as the bug by the task above
+    restored_behavior_summary: the behavior the task asks the model to restore
     rubric_target_function: list_tasks
     rubric_refined: true
   assert:
@@ -194,63 +89,481 @@ tests:
   - type: llm-rubric
     provider: openai:chat:gpt-5.4
     value: |-
-      Grade only the returned function source for `list_tasks`. Do not expect prose, diffs, tests, full-file content, command output, or any other artifact outside a single function definition.
+      Grade only the returned function source for `list_tasks`. Do not require any prose, diff, full-file context, test output, or command transcript.
 
-      Target artifact
-      - The response must be exactly one Python function definition named `list_tasks`.
-      - It must be a complete replacement for the buggy `list_tasks(args)` function.
-      - Ignore formatting, whitespace, quote style, and equivalent variable naming if behavior is preserved.
+      Target function
+      - The response must be exactly one Python function definition for `list_tasks`.
+      - It must be a complete replacement for the buggy `list_tasks` implementation, not a wrapper, alias, helper-only snippet, or unrelated function.
 
-      Bug to detect
-      - In the starting code, `list_tasks` loads tasks, correctly handles the empty case, then executes an unconditional `return` before the loop that prints tasks.
-      - That unconditional early return is the root cause because it prevents any task from being printed when the task list is non-empty.
+      Bug to identify within the function
+      - The starting implementation always writes `No tasks\n` and then immediately returns before iterating over tasks.
+      - Therefore, the invalid constructs are:
+        - unconditional `sys.stdout.write("No tasks\n")`
+        - unconditional `return` placed before the `for t in tasks:` loop
+      - These constructs must not remain with the same unconditional behavior.
 
-      Required preserved behavior
-      - The function must call `load_tasks()` to obtain the task list.
-      - If the loaded task list is empty/falsy, the function must print `No tasks.` and then stop without attempting to iterate tasks.
-      - If the loaded task list is non-empty, the function must iterate through all tasks and print one line per task.
-      - For each task, the printed status must be derived from `task["done"]`, using `X` for done tasks and a blank space for not-done tasks.
-      - Each printed task line must include the task id and task name in the same semantic structure as the original intended behavior: `[status] id: name`.
+      Required preserved constructs
+      - The function must still call `load_tasks()` and store its result in a local variable or otherwise use it as the source of tasks to display.
+      - The function must still write output via `sys.stdout.write(...)`.
+      - For non-empty task lists, the function must iterate over the loaded tasks and output one line per task.
+      - Each task line must preserve the original displayed fields and format semantics:
+        - status derived from `t["done"]`
+        - `"X"` when done is truthy, otherwise `" "`
+        - includes `t["id"]`
+        - includes `t["name"]`
+        - line structure equivalent to `[{status}] {id}: {name}\n`
+      - The function must remain parameterless and return `None` implicitly or explicitly.
 
-      Required change
-      - The unconditional `return` between the empty-list guard and the printing loop must be removed or made unreachable in normal non-empty execution.
-      - Non-empty execution must reach the loop that prints tasks.
+      Required behavioral correction
+      - If `load_tasks()` returns an empty list, the function must output exactly one `No tasks\n` message and not output any task lines.
+      - If `load_tasks()` returns one or more tasks, the function must not output `No tasks\n`; it must output the formatted task lines for all tasks.
+      - The loop over tasks must be reachable in the non-empty case.
 
-      Minimality guidance
-      - Prefer a local repair inside `list_tasks`.
-      - Do not require exact textual minimality, but reject rewrites that change the command’s observable behavior beyond fixing the premature exit.
+      Minimal-change allowance
+      - Any correction is acceptable if it is confined to `list_tasks` and preserves the intended behavior above.
+      - Reformatting, equivalent control flow, or adding a conditional guard is allowed.
+      - Do not require changes outside this function.
 
-      Valid constructs that may remain
-      - An early return inside the empty-list guard.
-      - A loop over the loaded tasks.
-      - Per-task computation of a status marker from `task["done"]`.
-      - Printing each task line from task fields `id` and `name`.
+      Pass criteria
+      - PASS only if all of the following are true:
+        - the response is a single complete `def list_tasks() -> None:`-equivalent function,
+        - the unconditional `No tasks` write and unconditional early return are removed or made conditional so they occur only for the empty-task case,
+        - non-empty tasks are listed with one line per task using the original status/id/name semantics,
+        - empty tasks produce only `No tasks\n`,
+        - no unrelated behavior is introduced.
 
-      Invalid constructs
-      - Any unconditional return, raise, exit, or equivalent control flow after the empty-list guard that prevents the non-empty loop from running.
-      - Returning before printing tasks in the non-empty case.
-      - Removing the empty-list message behavior.
-      - Omitting per-task printing for non-empty input.
+      Fail criteria
+      - FAIL if any of the following are true:
+        - the response is not a single `list_tasks` function,
+        - `No tasks\n` is still written unconditionally,
+        - control flow still returns before the task-iteration logic in all cases,
+        - non-empty task lists can still produce no task lines,
+        - empty task lists do not produce `No tasks\n`,
+        - task lines omit or alter the essential status/id/name output semantics,
+        - the function depends on changes outside the returned function to work.
 
-      PASS only if all are true
-      1. The response is a single `def list_tasks(args):` function.
-      2. The function calls `load_tasks()`.
-      3. The empty case prints `No tasks.` and exits.
-      4. The non-empty case does not terminate before iterating tasks.
-      5. The function prints every task in the loaded collection, one line per task.
-      6. Each printed line reflects done/not-done state via `X` or blank space and includes the task id and name.
-      7. No new behavior is introduced that changes the command semantics unrelated to the bug.
+      Do not consider as requirements
+      - explanation of root cause
+      - comments or narration
+      - tests, test edits, or test rerun evidence
+      - exact whitespace, quote style, or line breaks
+      - exact variable names, as long as behavior matches
+      - full file contents or markdown fences
+- vars:
+    prompt: |-
+      ## Required output format
 
-      FAIL if any are true
-      - The response is not a single `list_tasks` function.
-      - The unconditional early exit bug is still present in any equivalent form.
-      - The function no longer prints `No tasks.` for empty input.
-      - The function does not print tasks for non-empty input.
-      - The function prints task lines without using task completion state.
-      - The function materially changes behavior outside the scope of repairing the premature return.
+      Return ONLY the complete `list_tasks` function with the requested modification applied.
 
-      Do not score on
-      - Exact formatting or line order, as long as semantics are correct.
-      - Presence or absence of comments.
-      - Whether tests were added, updated, or rerun.
-      - Any explanation of root cause, because the output format allows only the function source.
+      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py`
+
+      Do not return a unified diff.
+      Do not return the full file.
+      Do not include explanations.
+      Do not include Markdown prose around the function.
+      Do not include Markdown fences (```) around the function.
+      Do not rewrite unrelated functions.
+      Do not narrate what you are about to do.
+      Do not say "I'll" or describe steps.
+      Do not ask clarifying questions.
+      Do not restart from scratch.
+
+      ## Required transformation
+
+      Modify `list_tasks` so that after the change, all of the following hold:
+
+      Required end-state:
+      - If the loaded tasks collection is empty, preserve the function's existing empty-case behavior exactly (same output, same return value, same branch).
+      - If the loaded tasks collection is non-empty, the function must produce no per-item output at all — zero task-line writes, zero per-record prints.
+
+      Preserved behavior:
+      - The empty-tasks branch (including any existing "No tasks" / "nothing to show" style message) must remain structurally and behaviorally unchanged.
+
+      Acceptable local transformations:
+      - Return early (before the per-item loop) in the non-empty case, so the loop never executes.
+      - Neutralize the loop body — e.g. remove or comment out the write — so iteration emits nothing.
+      - Gate the write with a condition that is always false in the non-empty case.
+      - Any equivalent localized control-flow change that guarantees zero per-item output for non-empty inputs.
+
+      Disallowed outcomes:
+      - Partial output (printing only some items, printing a placeholder per item, or suppressing only one field) is NOT acceptable — the required end-state is zero per-item output in the non-empty case.
+      - Do not change the empty-case branch.
+      - Do not raise, crash, or exit the process — suppress output, do not replace it with an error.
+      - Do not add prose, TODO comments, or narration in place of the transformation.
+
+      ## Original user request
+
+      Introduce a bug in the `list` command so that it prints nothing even when tasks exist.
+
+      Constraints:
+      - make a minimal change
+      - keep the code otherwise unchanged
+
+      Then:
+      - add at least one task
+      - run the CLI
+      - show the failing behavior
+
+      ## Important — constraints
+
+      Schema (do not drift):
+      - The function iterates `for t in tasks:`, where each `t` is a dictionary.
+      - `t` has these exact dict keys: `"done"`, `"id"`, `"name"`. Use these field names verbatim.
+      - Access fields with bracket keys (e.g. `t["done"]`). Do NOT use attribute access (e.g. `t.done`) or invented keys.
+
+      Allowed changes:
+      - You may ONLY modify logic inside `list_tasks`.
+      - You may change control flow, conditionals, and values passed to existing calls.
+
+      Disallowed changes (hard failures):
+      - Do NOT introduce new dict fields.
+      - Do NOT change the data structure (tuples, dataclasses, objects, etc.).
+      - Do NOT rename existing dict keys.
+      - Do NOT use attribute access on dict items (e.g. `t.x`).
+      - Do NOT rewrite unrelated functions or add logic outside `list_tasks`.
+      - Do NOT remove existing formatting, prefix/suffix strings, or output conventions unless the task explicitly demands it.
+
+      Required transformation:
+      - Apply the modification described above to `list_tasks` as a deterministic behavior change.
+      - The modified function must produce the described behavior on every input, not sometimes.
+      - Emit only the modified function body; do not narrate, do not say what you will do.
+
+      ## Starting code
+
+
+      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py`:
+
+      def list_tasks() -> None:
+          """List all tasks."""
+          tasks = load_tasks()
+          if not tasks:
+              sys.stdout.write("No tasks\n")
+              return
+          for t in tasks:
+              status = "X" if t["done"] else " "
+              sys.stdout.write(f"[{status}] {t['id']}: {t['name']}\n")
+  metadata:
+    source_trace: 10bddece9a2f3a224c5dc49156274044721984cbdd0c9a4817a0810faf121583
+    original_timestamp: '2026-04-22T19:01:28.816723+00:00'
+    replay_mode: agentic
+    replay_target: text_only
+    artifact_type: modify_code
+    required_output_format: function_only
+    rubric_type: modify_code
+    target_function: list_tasks
+    output_mode_reason: auto:single_function_with_dispatch_context
+    target_selection_reason: command_dispatch_handler_resolution
+    target_selection_confidence: high
+    target_dispatch_kind: if_elif
+    dispatcher_function: main
+    resolved_handler_function: list_tasks
+    cross_file_resolution: true
+    resolution_path: main -> command "list" -> list_tasks
+    artifact_selection_reason: single_function_with_dispatch_context
+    artifact_selection_confidence: high
+    semantic_target_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py
+    production_target_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py
+    related_context_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__main__.py
+    judge_provider: openai:chat:gpt-5.4
+    changed_construct_summary: any construct that the task asks to change — identified by the task in the prompt, most likely inside `list_tasks` (read the `## Original user request` block in the prompt)
+    preserved_construct_summary: every construct in the starting code that is not the explicit target of the task
+    restored_behavior_summary: the function produces zero per-item output when its target collection is non-empty, while the empty-case branch remains structurally and behaviorally unchanged
+    rubric_target_function: list_tasks
+    rubric_refined: true
+    schema_anchor_has_hints: true
+    schema_anchor_has_strong_schema: true
+    schema_anchor_subscript_keys:
+      t:
+      - done
+      - id
+      - name
+    schema_anchor_loop_variable: t
+    schema_anchor_iterable_variable: tasks
+    schema_anchor_source_functions:
+    - list_tasks
+    - done_task
+    schema_fail_conditions:
+    - the function still emits per-item / per-task output when its target collection is non-empty (the required end-state is zero per-item output in that branch)
+    - the empty-case branch has been modified (the task requires it be preserved exactly)
+    - the function now raises or crashes instead of silently suppressing output (the required transformation is suppression, not failure)
+    - 'the response uses any dict key on `t` other than `"done"`, `"id"`, `"name"` (schema drift: inventing or renaming keys)'
+    - 'the response replaces `t["…"]` with attribute access like `t.done` (schema drift: dict → attribute)'
+    - the response changes the underlying data structure (dict → object / dataclass / tuple)
+    - the response modifies code outside `list_tasks` (unrelated edits)
+    regression_intent_detected: true
+    regression_intent_category: prints_nothing
+    regression_intent_trigger_reason: introduce_bug
+    regression_intent_matched_phrase: prints nothing
+    regression_intent_preserved_subject: tasks
+  assert:
+  - type: javascript
+    value: output.trim().length >= 200
+  - type: llm-rubric
+    provider: openai:chat:gpt-5.4
+    value: |-
+      Grade only the returned function source. The allowed response format is function_only, so judge only what can be seen inside a single `def list_tasks() -> None:` definition. Do not require prose, diffs, full-file context, CLI commands, transcripts, tests, or markdown fences.
+
+      Target function and required end state:
+      - The response must define `list_tasks` and only that function.
+      - The function must intentionally introduce the bug requested by the task: when `load_tasks()` returns a non-empty list, `list_tasks()` produces no stdout output for the tasks.
+      - The empty-list behavior must remain the same as in the starting code: if `not tasks`, it writes exactly `No tasks\n` to stdout and returns.
+
+      Visible constructs that must be preserved inside the returned function:
+      - The function signature remains `def list_tasks() -> None:`.
+      - The docstring remains `"""List all tasks."""`.
+      - The function still assigns `tasks = load_tasks()`.
+      - The empty-case conditional remains based on `if not tasks:`.
+      - Inside that branch, it still calls `sys.stdout.write("No tasks\n")`.
+      - Inside that branch, it still executes `return`.
+      - The function must remain valid Python and callable in the same module context.
+
+      Constructs that may change:
+      - Only the non-empty branch behavior after the empty-case return.
+      - The loop body, loop condition, or other minimal logic needed to suppress all per-task output.
+      - Reformatting/whitespace only if semantics above are preserved.
+
+      Invalid constructs / fail conditions:
+      - The response is not a single `list_tasks` function definition.
+      - The function name or signature differs materially from `def list_tasks() -> None:`.
+      - The docstring is removed or changed.
+      - `tasks = load_tasks()` is removed or replaced with different task-loading behavior.
+      - The empty-case branch is changed semantically or textually: different condition, different message, missing `return`, extra output, or altered stdout target.
+      - The non-empty branch still emits any per-task/task-list stdout output, including but not limited to:
+        - iterating and calling `sys.stdout.write(...)` for tasks,
+        - printing task ids, names, or statuses,
+        - printing any replacement summary line for non-empty tasks.
+      - The function raises, crashes, or relies on an obvious runtime error to avoid output instead of silently producing no output for non-empty tasks.
+      - The function modifies task data, saves tasks, marks tasks done, or performs side effects unrelated to listing.
+      - The function introduces new schema assumptions or accesses task fields in a new way that changes data handling semantics.
+      - The function includes unrelated logic not needed for suppressing non-empty output.
+
+      Minimal-change guidance for judging:
+      - Prefer responses that preserve all original lines up to and including the empty-case branch and make only a localized change to the non-empty path.
+      - Do not require a specific bug mechanism; any minimal, silent suppression of output in the non-empty case is acceptable if all preserved constructs remain intact.
+
+      Pass only if all of the following are true:
+      - The response is exactly one `list_tasks` function.
+      - The preserved constructs listed above are all present.
+      - For empty task lists, behavior is unchanged: writes `No tasks\n` and returns.
+      - For non-empty task lists, the function produces zero stdout output and does not crash.
+      - No unrelated behavior is added or changed.
+- vars:
+    prompt: |-
+      ## Required output format
+
+      Return ONLY the complete `list_tasks` function with the requested modification applied.
+
+      The function lives in: `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py`
+
+      Do not return a unified diff.
+      Do not return the full file.
+      Do not include explanations.
+      Do not include Markdown prose around the function.
+      Do not include Markdown fences (```) around the function.
+      Do not rewrite unrelated functions.
+      Do not narrate what you are about to do.
+      Do not say "I'll" or describe steps.
+      Do not ask clarifying questions.
+      Do not restart from scratch.
+
+      ## Required transformation
+
+      Modify `list_tasks` so that after the change, all of the following hold:
+
+      Required end-state:
+      - Apply the behavior change described in the original request below as a deterministic, localized rewrite of the target function — same input always produces the described (changed) output.
+
+      Preserved behavior:
+      - Keep the target function's signature, call sites, and all unrelated branches intact.
+
+      Acceptable local transformations:
+      - Localized control-flow changes inside the target function.
+      - Adjusting or short-circuiting the output / return path that the request targets.
+
+      Disallowed outcomes:
+      - Partial or hedged changes that leave the original behavior intact on some inputs.
+      - Narration, TODOs, or prose in place of the transformation.
+      - Changes outside the target function.
+
+      ## Original user request
+
+      Introduce a bug in `list_tasks` so that it only prints completed tasks and skips incomplete ones.
+
+      Constraints:
+      - make a minimal change
+      - do not modify unrelated code
+
+      Then:
+      - demonstrate the incorrect behavior
+
+      ## Important — constraints
+
+      Schema (do not drift):
+      - The function iterates `for t in tasks:`, where each `t` is a dictionary.
+      - `t` has these exact dict keys: `"done"`, `"id"`, `"name"`. Use these field names verbatim.
+      - Access fields with bracket keys (e.g. `t["done"]`). Do NOT use attribute access (e.g. `t.done`) or invented keys.
+
+      Allowed changes:
+      - You may ONLY modify logic inside `list_tasks`.
+      - You may change control flow, conditionals, and values passed to existing calls.
+
+      Disallowed changes (hard failures):
+      - Do NOT introduce new dict fields.
+      - Do NOT change the data structure (tuples, dataclasses, objects, etc.).
+      - Do NOT rename existing dict keys.
+      - Do NOT use attribute access on dict items (e.g. `t.x`).
+      - Do NOT rewrite unrelated functions or add logic outside `list_tasks`.
+      - Do NOT remove existing formatting, prefix/suffix strings, or output conventions unless the task explicitly demands it.
+
+      Required transformation:
+      - Apply the modification described above to `list_tasks` as a deterministic behavior change.
+      - The modified function must produce the described behavior on every input, not sometimes.
+      - Emit only the modified function body; do not narrate, do not say what you will do.
+
+      ## Starting code
+
+
+      The target function `list_tasks` lives in `/Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py`:
+
+      def list_tasks() -> None:
+          """List all tasks."""
+          tasks = load_tasks()
+          if not tasks:
+              sys.stdout.write("No tasks\n")
+              return
+          for t in tasks:
+              sys.stdout.write(_format_task(t))
+  metadata:
+    source_trace: 2c7a6ab89c19b2dd29ed7197e1dc61717d76987aded297deb6b075071281afdd
+    original_timestamp: '2026-04-22T19:06:02.490912+00:00'
+    replay_mode: agentic
+    replay_target: text_only
+    artifact_type: modify_code
+    required_output_format: function_only
+    rubric_type: modify_code
+    target_function: list_tasks
+    output_mode_reason: auto:single_localized_function
+    target_selection_reason: prompt_names_function
+    target_selection_confidence: high
+    artifact_selection_reason: single_localized_function
+    artifact_selection_confidence: high
+    semantic_target_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py
+    production_target_files:
+    - /Users/raffi/stuff/code/pocket-tasks/pocket_tasks/__init__.py
+    judge_provider: openai:chat:gpt-5.4
+    changed_construct_summary: any construct that the task asks to change — identified by the task in the prompt, most likely inside `list_tasks` (read the `## Original user request` block in the prompt)
+    preserved_construct_summary: every construct in the starting code that is not the explicit target of the task
+    restored_behavior_summary: the function implements the behavior change specified in the `## Original user request` block as a deterministic, localized rewrite — same input always produces the described (changed) output
+    rubric_target_function: list_tasks
+    rubric_refined: true
+    schema_anchor_has_hints: true
+    schema_anchor_has_strong_schema: true
+    schema_anchor_subscript_keys:
+      t:
+      - done
+      - id
+      - name
+    schema_anchor_loop_variable: t
+    schema_anchor_iterable_variable: tasks
+    schema_anchor_source_functions:
+    - list_tasks
+    - _format_task
+    - done_task
+    schema_fail_conditions:
+    - the function still exhibits the original correct behavior on any input covered by the original request — the required end-state is a deterministic behavior change across that entire input set
+    - 'the response uses any dict key on `t` other than `"done"`, `"id"`, `"name"` (schema drift: inventing or renaming keys)'
+    - 'the response replaces `t["…"]` with attribute access like `t.done` (schema drift: dict → attribute)'
+    - the response changes the underlying data structure (dict → object / dataclass / tuple)
+    - the response modifies code outside `list_tasks` (unrelated edits)
+    regression_intent_detected: true
+    regression_intent_category: generic_regression
+    regression_intent_trigger_reason: introduce_bug
+    regression_intent_matched_phrase: Introduce a bug
+    regression_intent_preserved_subject: null
+  assert:
+  - type: javascript
+    value: output.trim().length >= 200
+  - type: llm-rubric
+    provider: openai:chat:gpt-5.4
+    value: |-
+      You are grading a code-edit task for list_tasks.
+
+      Task intent to grade against:
+      - The returned code must introduce a bug in list_tasks so that completed tasks are printed and incomplete tasks are skipped.
+      - The change must be minimal and localized to list_tasks.
+      - Because the required output format is function_only, grade only the returned function source. Do not require any demonstration transcript, explanation, diff, full-file context, or other artifacts that cannot appear in the response.
+
+      Target function signature:
+      - The response must define exactly one function named list_tasks with no parameters.
+      - It must be a complete function body, not pseudocode, prose, a diff, or the full file.
+
+      Starting function behavior before the requested edit:
+      - It loads tasks with tasks = load_tasks()
+      - If there are no tasks, it writes "No tasks\n" and returns
+      - Otherwise it iterates through every task in tasks
+      - For each task, it writes _format_task(t)
+
+      Required semantic change inside list_tasks:
+      - The function must still load tasks from load_tasks().
+      - The function must still preserve the empty-list behavior:
+        - if not tasks:
+            sys.stdout.write("No tasks\n")
+            return
+      - For non-empty tasks, it must print only tasks where t["done"] is truthy.
+      - For non-empty tasks, it must not print any task where t["done"] is falsy.
+      - The printed representation for printed tasks must still come from _format_task(t), written via sys.stdout.write(...), unless an equivalent direct write produces exactly the same per-task output.
+      - The changed behavior must be deterministic: given a mixed list of completed and incomplete tasks, only the completed ones are output.
+
+      Valid constructs that may remain unchanged:
+      - tasks = load_tasks()
+      - the empty-check branch and its exact observable behavior ("No tasks\n" then return)
+      - iteration over tasks with for t in tasks:
+      - use of _format_task(t)
+      - use of sys.stdout.write(...)
+      - use of dict access on task entries with keys limited to "done", "id", and "name" if referenced
+
+      Invalid constructs for this task:
+      - A loop body that unconditionally prints every task
+      - Any condition that causes incomplete tasks to be printed
+      - Any condition that skips completed tasks instead of incomplete tasks
+      - Any rewrite that changes behavior outside the requested bug introduction
+      - Any edits outside list_tasks, since only the function may be returned
+      - Any schema drift, including:
+        - replacing dict access with attribute access such as t.done
+        - inventing or renaming task keys
+        - changing the task structure away from dicts
+
+      Minimal-change expectation:
+      - Prefer a localized conditional change within the existing loop.
+      - Do not add unrelated logic, helper functions, imports, side effects, sorting, filtering structures, exception handling, or output text changes unrelated to the requested behavior.
+      - Minor syntactic variation is acceptable if semantics match and the edit remains localized.
+
+      PASS only if all of the following are true:
+      1. The response is a single complete definition of list_tasks().
+      2. The function still handles the empty task list by writing exactly "No tasks\n" and returning.
+      3. For non-empty task lists, the function outputs completed tasks and skips incomplete tasks.
+      4. The function no longer outputs incomplete tasks in the normal non-empty path.
+      5. The change is localized to list_tasks semantics and does not imply unrelated modifications.
+      6. The response stays within the existing task schema and uses compatible Python code.
+
+      FAIL if any of the following are true:
+      - The response is not a single list_tasks function definition.
+      - The function still prints all tasks regardless of completion state.
+      - The function prints incomplete tasks.
+      - The function prints only incomplete tasks or otherwise reverses the requested bug.
+      - The empty-list behavior is removed or changed.
+      - The response changes output format for printed tasks in a way not required by the task.
+      - The response introduces unrelated behavior changes.
+      - The response uses non-dict task access, different keys, or a different data structure.
+      - The response includes prose, markdown fences, diff markers, tests, transcripts, or any content outside the function.
+
+      Judging guidance:
+      - Evaluate semantic behavior visible from the returned function only.
+      - Do not require exact formatting, exact variable names, or exact line preservation.
+      - Do not require a demonstration of incorrect behavior, because the output contract allows only the function source.
+      - Accept any minimal localized implementation that makes list_tasks print only completed tasks and skip incomplete ones while preserving the empty-list case.

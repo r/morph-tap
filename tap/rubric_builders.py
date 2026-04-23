@@ -1,11 +1,12 @@
 """Code-specific rubric generation for text-only replay evaluations.
 
 The default `_FIX_BUG_RUBRIC` / `_MODIFY_CODE_RUBRIC` in :mod:`tap.promptfoo`
-are generic: they name the canonical ``list_tasks`` early-return case but
-do not synthesize a rubric for arbitrary buggy snippets.  When the same
-rubric text is attached to every fix-bug turn the judge has no concrete
-anchor — it cannot tell which construct in the starting code is the
-bug and which is the intended behavior that must be preserved.
+are deliberately generic: they describe the pass/fail contract for any
+fix-bug or modify-code task but do not synthesize a rubric for a
+specific buggy snippet.  When the same rubric text is attached to every
+fix-bug turn the judge has no concrete anchor — it cannot tell which
+construct in the starting code is the bug and which is the intended
+behavior that must be preserved.
 
 This module builds **artifact- and code-specific** rubrics by inspecting
 the buggy starting code (when available) and emitting an explicit
@@ -343,20 +344,20 @@ def _extract_handler_name(node: ast.AST) -> str | None:
 def argparse_command_to_function_map(code: str) -> dict[str, str]:
     """Best-effort mapping from argparse subcommand name to handler function.
 
-    Parses the two-line pattern pocket-tasks-style CLIs use::
+    Parses the two-line pattern argparse-based CLIs commonly use::
 
-        list_parser = subparsers.add_parser("list", help="List all tasks")
-        list_parser.set_defaults(func=list_tasks)
+        sub = subparsers.add_parser("X", help="...")
+        sub.set_defaults(func=handle_X)
 
-    and returns ``{"list": "list_tasks", ...}``.  Returns an empty dict
+    and returns ``{"X": "handle_X", ...}``.  Returns an empty dict
     when the source does not parse or no subparser pattern is found —
     callers treat an empty map as "no command mapping available" and
     fall back to other detection strategies.
 
     The mapping lets us resolve prompts that reference a *command* name
-    (e.g. "fix the bug in the `list` command") to the concrete handler
-    function in the source (``list_tasks``) without requiring the
-    prompt author to know Python function names.
+    (e.g. "fix the bug in the `X` command") to the concrete handler
+    function in the source without requiring the prompt author to know
+    the handler's exact Python name.
     """
     tree = _safe_ast_parse(code)
     if tree is None:
@@ -423,58 +424,44 @@ def detect_target_function(
     is surfaced as ``output_mode_reason`` metadata so a reader of the
     generated YAML can see WHY a given test used function-only mode.
 
-    Detection strategies, in priority order:
+    This function is now a thin wrapper over
+    :func:`tap.target_selection.select_replay_target`, which
+    implements a language-agnostic selector backed by a pluggable
+    :class:`~tap.target_selection.LanguageAdapter`.  The adapter layer
+    extends dispatch detection beyond argparse to include manual
+    ``if/elif`` command chains, dict-based dispatch tables, and
+    ``match``/``case`` statements — so prompts that reference a
+    command resolve to the concrete handler regardless of how the
+    CLI routes it.  See
+    :mod:`tap.target_selection` for the new architecture.
 
-    1. ``prompt_names_function`` — the prompt references a candidate
-       function name directly (``list_tasks``, ``` `list_tasks` ```,
-       ``list_tasks(...)``).
-    2. ``argparse_command_mapping`` — the prompt references a command
-       via backticks (``` `list` ```) and the source maps that command
-       to a single handler function through argparse's
-       ``subparsers.add_parser`` / ``set_defaults(func=...)`` pattern.
-    3. ``bug_localized_to_function`` — for ``fix_bug`` artifacts only,
-       the AST analyzer detects a known bug pattern (early-return) in
-       exactly one candidate function.
-    4. ``single_top_level_function`` — the source defines exactly one
-       top-level function, so there is no ambiguity about the target.
-
-    Returns ``(None, None)`` when none of the strategies fires or when
-    the inputs are empty.
+    The ``None, None`` return shape (no resolved target) is preserved
+    so existing callers and tests continue to work.  The reason
+    strings used by the original implementation
+    (``prompt_names_function`` / ``argparse_command_mapping`` /
+    ``bug_localized_to_function`` / ``single_top_level_function``)
+    are still emitted; new dispatch kinds emit
+    ``manual_dispatch_command_mapping`` /
+    ``dict_dispatch_command_mapping`` /
+    ``match_dispatch_command_mapping``.
     """
-    if not code:
-        return None, None
-    candidates = top_level_function_names(code)
-    if not candidates:
-        return None, None
+    from tap.target_selection import (
+        REASON_AMBIGUOUS,
+        REASON_FALLBACK_WHOLE_FILE,
+        REASON_NO_CODE,
+        select_replay_target,
+    )
 
-    name = target_function_from_prompt(prompt or "", candidates)
-    if name is not None:
-        return name, "prompt_names_function"
-
-    if prompt:
-        cmd_map = argparse_command_to_function_map(code)
-        if cmd_map:
-            for command, handler in cmd_map.items():
-                if handler not in candidates:
-                    continue
-                cmd_patterns = (
-                    rf"`{re.escape(command)}`",
-                    rf"\b{re.escape(command)}\s+command\b",
-                    rf"\b{re.escape(command)}\s+subcommand\b",
-                )
-                for pat in cmd_patterns:
-                    if re.search(pat, prompt, re.IGNORECASE):
-                        return handler, "argparse_command_mapping"
-
-    if artifact == "fix_bug":
-        buggy = [n for n in candidates if _bug_localized_to_function(code, n)]
-        if len(buggy) == 1:
-            return buggy[0], "bug_localized_to_function"
-
-    if len(candidates) == 1:
-        return candidates[0], "single_top_level_function"
-
-    return None, None
+    selection = select_replay_target(
+        prompt or "", code, artifact=artifact
+    )
+    if selection.target_symbol is None:
+        if selection.reason in {
+            REASON_AMBIGUOUS, REASON_FALLBACK_WHOLE_FILE, REASON_NO_CODE,
+        }:
+            return None, None
+        return None, selection.reason
+    return selection.target_symbol, selection.reason
 
 
 def extract_function_source(code: str, func_name: str) -> str | None:
@@ -507,11 +494,25 @@ def detect_primary_buggy_file(
     Returns ``{"path": ..., "content": ...}`` from ``file_reads`` when
     present, else from ``file_edits``.  Returns ``None`` when no
     usable file content is available.
+
+    Preference order within each section is **production first**,
+    then test — so a bug-fix turn that read ``tests/test_foo.py``
+    before the production module it was repairing still anchors
+    replay on the production file.  Before this rule landed, tests
+    read first accidentally became the "buggy file" and the target
+    selector went hunting for the handler symbol inside a test
+    module that never defined it.
     """
     if not agentic_context:
         return None
+    # Late import: ``tap.artifact_selection`` depends on
+    # ``rubric_builders``, and this helper is a narrow leaf — a
+    # module-level import would invert the layering.
+    from tap.artifact_selection import is_test_file
+
     for key in ("file_reads", "file_edits"):
         entries = agentic_context.get(key) or []
+        valid: list[tuple[str, str]] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -523,7 +524,14 @@ def detect_primary_buggy_file(
                 and isinstance(content, str)
                 and content.strip()
             ):
+                valid.append((path, content))
+        if not valid:
+            continue
+        for path, content in valid:
+            if not is_test_file(path):
                 return {"path": path, "content": content}
+        path, content = valid[0]
+        return {"path": path, "content": content}
     return None
 
 
@@ -584,11 +592,11 @@ def resolve_output_mode(
     * Otherwise fall back to ``unified_diff`` — broad or ambiguous
       tasks are still graded as patches.
 
-    The old ``len(names) <= 3`` cap was removed: pocket-tasks ships
-    six top-level helpers in the same file and the task is still a
-    clean single-function repair once we know which function to
-    target, so counting helpers around the target punished the exact
-    localized tasks this mode exists to serve.
+    The old ``len(names) <= 3`` cap was removed: real codebases
+    ship many top-level helpers in the same file and a task can
+    still be a clean single-function repair once we know which
+    function to target, so counting helpers around the target
+    punished the exact localized tasks this mode exists to serve.
     """
     if requested not in _VALID_OUTPUT_MODES:
         raise ValueError(
@@ -667,12 +675,19 @@ def build_function_repair_rubric(
     invalid_construct: str | None = None,
     valid_constructs: list[dict[str, str]] | None = None,
     restored_behavior: str,
+    extra_reject_conditions: list[str] | None = None,
 ) -> str:
     """Build an llm-rubric for a ``function_only`` repair task.
 
     The rubric explicitly enumerates VALID vs INVALID constructs so the
     judge cannot confuse the two (this is the distinction that made the
     manual ``fix-only-function.yml`` grade correctly).
+
+    ``extra_reject_conditions`` lets callers append artifact-specific
+    FAIL clauses — e.g. modify_code passes schema-drift conditions
+    (invented keys, attribute-for-dict substitution, data-structure
+    changes) so the judge can fail those deterministically without
+    relying on the INVALID construct description.
     """
     valid_block = _format_valid_constructs(valid_constructs or [])
     invalid_block = _format_invalid_construct(
@@ -685,6 +700,10 @@ def build_function_repair_rubric(
             "Buggy starting code:\n\n"
             f"```python\n{buggy_code.rstrip()}\n```\n\n"
         )
+
+    extra_clauses = "".join(
+        f"- {c.strip()}.\n" for c in (extra_reject_conditions or [])
+    )
 
     return (
         f"You are grading a function repair task for `{func_name}`.\n\n"
@@ -704,6 +723,7 @@ def build_function_repair_rubric(
         "- a construct listed as VALID has been removed,\n"
         f"- the response is not a corrected `{func_name}` function "
         "(e.g. unrelated code, prose only, or a wholly different function).\n"
+        f"{extra_clauses}"
     )
 
 
@@ -715,6 +735,7 @@ def build_diff_repair_rubric(
     invalid_construct: str | None = None,
     valid_constructs: list[dict[str, str]] | None = None,
     restored_behavior: str,
+    extra_reject_conditions: list[str] | None = None,
 ) -> str:
     """Build an llm-rubric for a localized ``unified_diff`` repair task.
 
@@ -767,6 +788,9 @@ def build_diff_repair_rubric(
         "- the diff leaves the INVALID construct in place,\n"
         "- the diff only touches unrelated code "
         f"(it does not target `{func_name}`).\n"
+        + "".join(
+            f"- {c.strip()}.\n" for c in (extra_reject_conditions or [])
+        )
     )
 
 
@@ -898,6 +922,19 @@ def build_modify_code_rubric(
     if not starting_code or not target_func:
         return _generic_modify_code_rubric()
 
+    # Intentional-regression reframing: when the original request is
+    # phrased as "introduce a bug", "make it fail", etc., pivot the
+    # rubric from "implement the behavior change from the prompt" to
+    # an explicit end-state assertion ("zero per-item output in the
+    # non-empty branch").  Keeps the rubric grading the *behavioral*
+    # end-state rather than the sabotage phrasing from the trace.
+    from tap.intentional_regression import (
+        detect_intentional_regression,
+        regression_end_state_summary,
+        regression_reject_conditions,
+    )
+    regression_intent = detect_intentional_regression(prompt)
+
     invalid_description = (
         "any construct that the task asks to change — identified by "
         f"the task in the prompt, most likely inside `{target_func}` "
@@ -913,11 +950,43 @@ def build_modify_code_rubric(
             "snippet": "",
         }
     ]
-    restored_behavior = (
-        "the intended changed behavior described in the task — the "
-        "model must implement exactly that behavior change, no more, "
-        "no less"
+    if regression_intent is not None:
+        restored_behavior = regression_end_state_summary(regression_intent)
+    else:
+        restored_behavior = (
+            "the intended changed behavior described in the task — the "
+            "model must implement exactly that behavior change, no more, "
+            "no less"
+        )
+
+    # Schema anchoring: extract concrete dict keys / loop shape from
+    # the target function's body so the rubric can fail schema drift
+    # (``t.completed`` when the code uses ``t["done"]``,
+    # invented keys, dict → attribute substitution) deterministically.
+    # Scoped to modify_code on purpose — fix_bug rubrics are left
+    # unchanged because their eval behavior is already stable.
+    #
+    # We pass the FULL module source (not just the extracted function
+    # snippet) so transitive extraction — helper calls like
+    # ``_format_task(t)`` and sibling iterators iterating the same
+    # collection — can see the helpers' bodies.  Without this the
+    # rubric metadata disagrees with the rendered prompt whenever a
+    # target function delegates record formatting to a helper.
+    from tap.schema_anchor import (
+        extract_schema_hints,
+        schema_fail_conditions,
     )
+    hints = extract_schema_hints(starting_code, target_func)
+    extra_rejects = schema_fail_conditions(
+        target_function=target_func, hints=hints
+    )
+    # Regression end-state reject conditions land FIRST (before
+    # schema-drift conditions) so a judge reading the rubric sees the
+    # behavioral FAIL surface ahead of the structural one.
+    if regression_intent is not None:
+        extra_rejects = (
+            regression_reject_conditions(regression_intent) + extra_rejects
+        )
 
     if output_mode == OUTPUT_MODE_FUNCTION_ONLY:
         rubric = build_function_repair_rubric(
@@ -927,6 +996,7 @@ def build_modify_code_rubric(
             invalid_construct=None,
             valid_constructs=valid_constructs,
             restored_behavior=restored_behavior,
+            extra_reject_conditions=extra_rejects,
         )
     else:
         rubric = build_diff_repair_rubric(
@@ -936,6 +1006,7 @@ def build_modify_code_rubric(
             invalid_construct=None,
             valid_constructs=valid_constructs,
             restored_behavior=restored_behavior,
+            extra_reject_conditions=extra_rejects,
         )
 
     summary = {
@@ -946,6 +1017,34 @@ def build_modify_code_rubric(
         ),
         "restored_behavior_summary": restored_behavior,
         "rubric_target_function": target_func,
+        "schema_anchor_has_hints": hints.has_any_hints,
+        "schema_anchor_has_strong_schema": hints.has_strong_schema,
+        "schema_anchor_subscript_keys": dict(hints.subscript_keys),
+        "schema_anchor_loop_variable": hints.loop_variable,
+        "schema_anchor_iterable_variable": hints.iterable_variable,
+        "schema_anchor_source_functions": list(hints.source_functions),
+        "schema_fail_conditions": extra_rejects,
+        "regression_intent_detected": regression_intent is not None,
+        "regression_intent_category": (
+            regression_intent.category
+            if regression_intent is not None
+            else None
+        ),
+        "regression_intent_trigger_reason": (
+            regression_intent.trigger_reason
+            if regression_intent is not None
+            else None
+        ),
+        "regression_intent_matched_phrase": (
+            regression_intent.matched_phrase
+            if regression_intent is not None
+            else None
+        ),
+        "regression_intent_preserved_subject": (
+            regression_intent.preserved_subject
+            if regression_intent is not None
+            else None
+        ),
     }
     return rubric, summary
 

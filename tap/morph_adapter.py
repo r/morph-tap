@@ -125,6 +125,15 @@ _NOISE_PATH_FRAGMENTS: tuple[str, ...] = (
     "/build/",
     "/.mypy_cache/",
     "/.tox/",
+    # Morph's own instrumentation directory — traces, run objects, hook
+    # logs, rubric caches, etc.  These are metadata about the session,
+    # never the source code the session is ABOUT, so they must never
+    # leak into a replay prompt as "starting code".  OpenCode-style
+    # plugin loggers in particular appear as ``file_edit`` events
+    # against ``.morph/hooks/logs/opencode-plugin.log`` every time the
+    # plugin writes a log line, which polluted generated eval YAMLs
+    # with log-file paths as their edit target.
+    "/.morph/",
 )
 
 # Low-signal tool-output texts we always drop.
@@ -374,9 +383,9 @@ def _is_test_refactor_reasoning(text: str) -> bool:
 
     Distinct from ``_is_rework_reasoning`` which catches generic rework.
     This targets the specific test-fixture chatter that polluted fix-bug
-    replay prompts in pocket-tasks (e.g. "The test failed because the
-    output shows existing tasks from ~/.pocket_tasks.json, so I need to
-    update the test to use the test_file for both saving and loading").
+    replay prompts (e.g. "The test failed because the output shows
+    existing records from the default store path, so I need to update
+    the test to use the test fixture for both saving and loading").
     """
     if not text:
         return False
@@ -927,7 +936,16 @@ def _extract_agentic_context_from_events(
     turn_end: int | None = None,
     max_prior_turns: int = 1,
     max_tool_outputs: int = 4,
-    max_file_reads: int = 1,
+    # Keep up to 3 read-only file snapshots per turn so sibling files
+    # (e.g. a package's ``__init__.py`` that defines handlers called
+    # from a ``__main__.py`` dispatcher) survive into the agentic
+    # context.  The target-selection cross-file resolver uses these
+    # as "secondary sources" to follow dispatch arrows into the
+    # handler that actually implements a named command.  The primary
+    # buggy file is still the oldest read (the one the trace touched
+    # first), so the default-1 behaviour is preserved for single-
+    # file turns.
+    max_file_reads: int = 3,
     max_file_edits: int = 2,
     max_errors: int = 2,
     max_reasoning: int = 1,
@@ -1187,6 +1205,17 @@ def _extract_agentic_context_from_events(
                 fallback = _extract_file_from_event(ev)
                 if fallback is not None:
                     _, new_s = fallback
+            # Some OpenCode-style loggers record ``file_edit`` events
+            # whose only content field is the path itself (e.g. hook
+            # plugins that tail their own log file).  The fallback above
+            # would otherwise register the path string as "file content"
+            # and emit it verbatim as "Starting code" in replay prompts.
+            if _is_self_referential_content(path, old_s):
+                old_s = ""
+            if _is_self_referential_content(path, new_s):
+                new_s = ""
+            if not old_s and not new_s:
+                continue
             # The oldString identifies the edit's anchor region inside
             # the full file (from a prior read).  Save it for use if
             # we need to window a large file's snippet.
@@ -1250,8 +1279,8 @@ def _extract_agentic_context_from_events(
         Policy:
 
         * Small files (<= ``max_file_content_chars``) are returned
-          verbatim so the replay model sees the complete context.  The
-          pocket-tasks ``__main__.py`` is 1.9 KB / 69 lines — well
+          verbatim so the replay model sees the complete context.  A
+          typical CLI entry-point module (~2 KB / 70 lines) sits well
           within this budget — so the full buggy/clean state reaches
           the prompt and decisive lines are never hidden.
         * Larger files fall back to a targeted window around the edit

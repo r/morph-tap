@@ -245,7 +245,7 @@ class TestArgparseCommandMapping:
             artifact="fix_bug",
         )
         assert name == "list_tasks"
-        assert reason == "argparse_command_mapping"
+        assert reason == "command_dispatch_handler_resolution"
 
 
 class TestDetectTargetFunction:
@@ -269,7 +269,7 @@ class TestDetectTargetFunction:
             artifact="fix_bug",
         )
         assert name == "list_tasks"
-        assert reason == "argparse_command_mapping"
+        assert reason == "command_dispatch_handler_resolution"
 
     def test_bug_localized_to_function_for_fix_bug(self):
         """When the prompt gives no direct hint but the AST analyzer
@@ -544,7 +544,7 @@ class TestBroaderTaskStillUsesUnifiedDiff:
         assert meta["required_output_format"] == "unified_diff"
         assert meta["rubric_type"] == "modify_code"
         assert "target_function" not in meta
-        assert meta["output_mode_reason"] == "auto:not_localized"
+        assert meta["output_mode_reason"] == "auto:patch_structure_required"
 
     def test_prompt_uses_diff_contract(self):
         prompt = self._test()["vars"]["prompt"]

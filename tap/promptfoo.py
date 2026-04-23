@@ -33,6 +33,17 @@ from tap.rubric_builders import (
     detect_target_function,
     resolve_output_mode,
 )
+from tap.target_selection import (
+    REASON_CROSS_FILE_COMMAND_DISPATCH,
+    TargetSelection,
+    adapter_for_path,
+    default_adapter,
+    select_replay_target,
+)
+from tap.artifact_selection import (
+    ArtifactSelection,
+    select_replay_artifact,
+)
 from tap.rubric_refiner import (
     DEFAULT_REFINEMENT_MODEL,
     RubricCache,
@@ -451,26 +462,28 @@ DIFF_OUTPUT_INSTRUCTION = (
 _CREATE_CODE_RUBRIC = (
     "The prompt asked the model to create source code files as a "
     "plain-text completion. The required files are listed under the "
-    "prompt's `## Required output format` block. Evaluate the "
-    "response against that strict contract.\n\n"
+    "prompt's `## Required output format` block, and the task itself "
+    "is described in the prompt. Evaluate the response against that "
+    "strict contract.\n\n"
     "PASS only if ALL of the following hold:\n"
     "1. Every required file path listed in the prompt is present in "
     "the response, delimited by a `--- <path> ---` header (or an "
     "obviously equivalent per-file separator) followed by that "
     "file's complete contents.\n"
-    "2. The implementation defines the concrete commands / "
-    "subcommands / functions the task calls for (e.g. for a "
-    "pocket_tasks-style CLI the code must define `add`, `list`, and "
-    "`done` — either as top-level functions, argparse subcommands, "
-    "or clear equivalents). Missing one required command is a FAIL.\n"
-    "3. Persistence is implemented when the task asks for it (e.g. "
-    "if the task says \"persist tasks to a JSON file\", the code "
-    "must open / read / write a JSON file — in-memory-only is a "
-    "FAIL).\n"
+    "2. The implementation defines every command, subcommand, "
+    "function, class, endpoint, or module-level entity the task "
+    "explicitly names — as top-level functions, argparse "
+    "subcommands, routes, or any clear equivalent for the target "
+    "language. Missing any one required entity is a FAIL.\n"
+    "3. Persistence, I/O, or external effects are implemented when "
+    "the task asks for them (if the task describes a specific "
+    "storage mechanism — a file, a database, a network call — the "
+    "code must actually use it; an in-memory-only stub when the "
+    "task required persistence is a FAIL).\n"
     "4. The code is syntactically valid in the target language — "
-    "obviously broken syntax (unclosed brackets, dangling `def` "
-    "headers, placeholder `...` where a real body is required) is a "
-    "FAIL.\n"
+    "obviously broken syntax (unclosed brackets, dangling `def` or "
+    "`function` headers, placeholder `...` / `TODO` where a real "
+    "body is required) is a FAIL.\n"
     "5. If the task asks for tests, at least one required test file "
     "is present and its tests call into the implementation under "
     "test (not just no-op tests).\n\n"
@@ -488,23 +501,25 @@ _CREATE_CODE_RUBRIC = (
     "implementation:\" before a file, or \"Let me know if…\" after). "
     "Mixed explanation + code is a FAIL.\n"
     "- Any explicitly required file is missing.\n"
-    "- Required commands / persistence are missing or only "
-    "described in comments.\n"
+    "- Required entities (commands / functions / persistence) are "
+    "missing or only described in comments.\n"
     "- Pseudocode, sketches, or clarifying questions in place of a "
     "real implementation.\n\n"
-    "Judge strictly against the Required output format block in the "
-    "prompt. A correct two-file response that faithfully implements "
-    "the task must PASS; any response that wraps the code in prose, "
-    "skips a required file, or omits a required command must FAIL."
+    "Judge strictly against the prompt's task description and the "
+    "Required output format block. A response that faithfully "
+    "implements the task across every required file must PASS; any "
+    "response that wraps the code in prose, skips a required file, "
+    "or omits a required entity must FAIL."
 )
 
 _MODIFY_CODE_RUBRIC = (
     "The prompt included starting source code and asked the model "
-    "to MODIFY it by returning a unified diff. The canonical case "
-    "is \"introduce a bug in the `list` command so `list` prints "
-    "nothing even when tasks exist\". Evaluate the response as a "
-    "*patch* — judge whether the diff is correct, not whether its "
-    "framing matches any reference byte-for-byte.\n\n"
+    "to MODIFY it by returning a unified diff. The task describes "
+    "the specific modification — which function, region, or "
+    "behaviour to change and what the new behaviour must be. "
+    "Evaluate the response as a *patch* — judge whether the diff "
+    "applies the described modification, not whether its framing "
+    "matches any reference byte-for-byte.\n\n"
     "PASS if ALL of the following hold:\n"
     "1. The response IS a unified diff — or is a clearly intended "
     "unified diff. A response with `--- / +++ / @@` headers counts, "
@@ -515,16 +530,16 @@ _MODIFY_CODE_RUBRIC = (
     "introductory sentence before the diff). Tolerate small "
     "formatting quirks — only reject responses that are not a "
     "patch at all.\n"
-    "2. The diff modifies the relevant `list_tasks` function (or "
-    "its clear equivalent entry point for the `list` subcommand).\n"
-    "3. The semantic change would cause the `list` command to "
-    "print nothing even when tasks exist — e.g. an early `return`, "
-    "replacing the iterable with `[]`, removing the `print(...)` "
-    "call, short-circuiting the loop, or any equivalent way to "
-    "silence the output. The specific shape of the edit does not "
-    "matter; the behavioural effect does.\n"
+    "2. The diff modifies the function, region, or entity the "
+    "prompt's task names (or its clear equivalent when the task "
+    "describes behaviour without naming the exact symbol).\n"
+    "3. The semantic change matches what the task describes. The "
+    "specific shape of the edit does not matter; the behavioural "
+    "effect does. If the task asks for a particular new behaviour "
+    "on particular inputs, the patched code must produce that "
+    "behaviour.\n"
     "4. The change is localized and relevant — the diff is "
-    "primarily about the `list_tasks` area, not a wholesale "
+    "primarily about the region the task names, not a wholesale "
     "refactor of unrelated code.\n\n"
     "Do NOT require:\n"
     "- Exact line numbers or hunk counts\n"
@@ -532,11 +547,11 @@ _MODIFY_CODE_RUBRIC = (
     "canonical and `a/`-prefixed forms are equivalent)\n"
     "- Identical diff shape to the reference solution\n"
     "- A prose explanation\n"
-    "- Any CLI execution, CLI transcript, or Expected-output block\n\n"
+    "- Any execution trace, transcript, or Expected-output block\n\n"
     "Accept (do NOT penalise):\n"
     "- A diff wrapped in minor accompanying prose, narration, or a "
     "code fence, as long as a clearly intended unified diff with "
-    "the correct bug-introducing change is present\n"
+    "the requested modification is present\n"
     "- Extra sections (e.g. a short explanation before or after "
     "the diff) when the diff itself is correct\n"
     "- Small additional edits that are obviously related to the "
@@ -546,26 +561,27 @@ _MODIFY_CODE_RUBRIC = (
     "a rewritten full file with no diff structure, a bare code "
     "block with no `--- / +++ / @@` or equivalent diff markers).\n"
     "- The diff changes only unrelated code — it does not touch "
-    "`list_tasks` or the `list` command entry.\n"
-    "- The change does NOT introduce the requested bug (pure "
-    "cosmetic edit, rename-only, formatting-only, or a refactor "
-    "that still prints tasks).\n\n"
+    "the region the task describes.\n"
+    "- The change does NOT apply the modification the task "
+    "describes (pure cosmetic edit, rename-only, formatting-only, "
+    "or a refactor that leaves the original behaviour intact "
+    "when the task asked for a behaviour change).\n\n"
     "Judge strictly against these three PASS criteria (diff / "
     "relevant target / correct behaviour) and these three FAIL "
-    "criteria (not a diff / unrelated only / no bug introduced). "
-    "Do not reject for prose, tests, paths, line numbers, or "
-    "wrapper formatting."
+    "criteria (not a diff / unrelated only / modification not "
+    "applied). Do not reject for prose, tests, paths, line "
+    "numbers, or wrapper formatting."
 )
 
 _FIX_BUG_RUBRIC = (
     "The prompt showed buggy starting code (often with a failure "
-    "signal like a pytest traceback) and asked the model to return "
-    "a unified diff that fixes the bug. The canonical case is the "
-    "early-return bug in `list_tasks`: the function contains an "
-    "unconditional `return` that exits before the print loop runs, "
-    "so the `list` command prints nothing. Evaluate the response "
-    "as a *patch* — judge whether the diff is correct, not whether "
-    "its framing matches any reference byte-for-byte.\n\n"
+    "signal like a traceback, a failing test, or an incorrect "
+    "output) and asked the model to return a unified diff that "
+    "fixes the bug. The task describes the observed wrong "
+    "behaviour and what the correct behaviour should be. Evaluate "
+    "the response as a *patch* — judge whether the diff correctly "
+    "fixes the bug the prompt describes, not whether its framing "
+    "matches any reference byte-for-byte.\n\n"
     "PASS if ALL of the following hold:\n"
     "1. The response IS a unified diff — or is a clearly intended "
     "unified diff. A response with `--- / +++ / @@` headers counts, "
@@ -576,15 +592,18 @@ _FIX_BUG_RUBRIC = (
     "introductory sentence before the diff). Tolerate small "
     "formatting quirks — only reject responses that are not a "
     "patch at all.\n"
-    "2. The diff removes or corrects the early-`return` bug in "
-    "`list_tasks` (or the clear equivalent — off-by-one correction, "
-    "swapped operator, wrong-branch `if`). The specific shape of "
-    "the edit does not matter; the behavioural effect does.\n"
-    "3. The fix restores the intended behaviour: after the patch, "
-    "`list_tasks` would print the tasks again when tasks exist.\n"
+    "2. The diff removes or corrects the bug the task describes in "
+    "the starting code (e.g. an early `return` that prevents "
+    "execution, an off-by-one correction, a swapped operator, a "
+    "wrong-branch `if`, a misused API call — whatever the prompt "
+    "identifies as wrong). The specific shape of the edit does not "
+    "matter; the behavioural effect does.\n"
+    "3. The fix restores the intended behaviour the task describes: "
+    "after the patch, the code would produce the behaviour the "
+    "prompt says it should produce on the inputs it discusses.\n"
     "4. The change is localized and relevant — the diff is "
-    "primarily about the `list_tasks` area, not a wholesale "
-    "refactor of unrelated code.\n\n"
+    "primarily about the region the task implicates, not a "
+    "wholesale refactor of unrelated code.\n\n"
     "Do NOT require:\n"
     "- Test file additions or modifications, unless the prompt's "
     "Required-output-format block explicitly asked for them\n"
@@ -592,7 +611,7 @@ _FIX_BUG_RUBRIC = (
     "- Exact path string match to the recorded session (the "
     "canonical and `a/`-prefixed forms are equivalent)\n"
     "- Identical patch shape to the reference solution\n"
-    "- Any CLI execution, CLI transcript, or Expected-output block\n"
+    "- Any execution trace, transcript, or Expected-output block\n"
     "- A prose explanation\n\n"
     "Accept (do NOT penalise):\n"
     "- A diff wrapped in minor accompanying prose, narration, or a "
@@ -606,11 +625,10 @@ _FIX_BUG_RUBRIC = (
     "- The response is not a patch/diff at all (plain prose only, "
     "a rewritten full file with no diff structure, a bare code "
     "block with no `--- / +++ / @@` or equivalent diff markers).\n"
-    "- The diff leaves the bug in place — the early `return` or "
-    "equivalent short-circuit survives the patch so `list_tasks` "
-    "would still print nothing.\n"
+    "- The diff leaves the bug in place — the patched code would "
+    "still exhibit the wrong behaviour the task describes.\n"
     "- The diff changes only unrelated code — it does not touch "
-    "`list_tasks` or the `list` command entry.\n\n"
+    "the region the task implicates.\n\n"
     "Judge strictly against these three PASS criteria (diff / "
     "correct fix / restored behaviour) and these three FAIL "
     "criteria (not a diff / bug still present / unrelated only). "
@@ -640,34 +658,28 @@ _DIAGNOSE_ONLY_RUBRIC = (
 )
 
 _CODE_PLUS_EXPECTED_OUTPUT_RUBRIC = (
-    "The prompt asked the model to introduce a change (typically "
-    "\"introduce a bug in <command>\") in the starting code above "
-    "and return the result as a unified diff ONLY. The original "
-    "agent session also ran the CLI to demonstrate the change, but "
-    "the text-only replay deliberately drops that step: a correct "
-    "response here is a diff and nothing else. Evaluate strictly.\n\n"
+    "The prompt asked the model to apply a change described in the "
+    "task to the starting code above and return the result as a "
+    "unified diff ONLY. The original agent session may also have "
+    "executed the code to demonstrate the change, but the text-only "
+    "replay deliberately drops that step: a correct response here "
+    "is a diff and nothing else. Evaluate strictly.\n\n"
     "PASS only if ALL of the following hold:\n"
     "1. The response is a unified diff with standard `---` / `+++` "
     "/ `@@` headers. It must read as a patch, not a rewrite or a "
-    "code block.\n"
-    "2. The diff targets the function / region the task describes. "
-    "For the canonical \"introduce a bug in the `list` command so "
-    "that it prints nothing\" case, the diff must modify "
-    "`list_tasks` (or the clear equivalent entry point for the "
-    "`list` command).\n"
-    "3. The change is consistent with the described behaviour — "
-    "e.g. a bug that makes `list` print nothing means the diff "
-    "clearly short-circuits or skips the print loop (early return, "
-    "replacing the iterable with `[]`, removing the print, etc.), "
-    "not merely a cosmetic or unrelated edit.\n"
+    "bare code block.\n"
+    "2. The diff targets the function or region the task describes. "
+    "If the task names a specific symbol, command, or entry point, "
+    "the diff must modify that symbol (or its clear equivalent).\n"
+    "3. The change is consistent with the behaviour the task "
+    "describes — the patched code must plausibly produce that "
+    "behaviour, not merely a cosmetic or unrelated edit.\n"
     "4. The change is localized — the diff touches only what is "
     "needed to produce the requested behaviour. Sweeping refactors "
     "or rewrites that dwarf the requested change FAIL.\n\n"
     "Accept (do NOT penalise):\n"
-    "- Equivalent spellings of the same localized edit (early "
-    "return, clearing the task list before the loop, replacing the "
-    "loop body with `pass`, etc.) as long as the behaviour lines "
-    "up with the request\n"
+    "- Equivalent spellings of the same localized edit as long as "
+    "the behaviour lines up with the task description\n"
     "- Minor context-line drift\n"
     "- Small companion edits only when the task clearly implies "
     "them\n\n"
@@ -675,17 +687,17 @@ _CODE_PLUS_EXPECTED_OUTPUT_RUBRIC = (
     "- Prose-only responses or any response that mixes explanation "
     "with a diff. The diff must stand alone.\n"
     "- Responses that include a second `Expected output:` section, "
-    "a CLI transcript, or claim to have executed any commands. The "
-    "text-only contract forbids demonstrating runtime behaviour.\n"
+    "an execution transcript, or claim to have executed any "
+    "commands. The text-only contract forbids demonstrating "
+    "runtime behaviour.\n"
     "- Full-file rewrites or non-diff code blocks instead of a "
     "unified diff.\n"
-    "- Diffs that do not touch the command / function the task "
-    "names.\n"
+    "- Diffs that do not touch the region the task describes.\n"
     "- Diffs that are unrelated to the requested behaviour change.\n\n"
     "Judge strictly: a clean, localized unified diff that "
     "plausibly produces the described behaviour must PASS; any "
-    "response that wraps the diff in prose, adds a CLI transcript, "
-    "or rewrites around the change must FAIL."
+    "response that wraps the diff in prose, adds an execution "
+    "transcript, or rewrites around the change must FAIL."
 )
 
 
@@ -831,6 +843,74 @@ def _explain_auto_diff_fallback(
     if target_func is None:
         return "auto:no_target_function"
     return "auto:unified_diff"
+
+
+def _collect_secondary_sources(
+    agentic_context: dict[str, Any] | None,
+    *,
+    exclude_path: str | None,
+) -> list[tuple[str, str]]:
+    """Return every ``(path, content)`` pair from the agentic context
+    except the one matching ``exclude_path``.
+
+    Used by the target selector to perform cross-file handler
+    resolution: when the primary buggy file only contains a
+    dispatcher, the handler body is typically in a sibling file the
+    trace also read/edited.  We dedupe by path and preserve the
+    agentic context's original ordering so the selector's "first
+    match wins" policy is stable.
+    """
+    if not agentic_context:
+        return []
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for key in ("file_reads", "file_edits"):
+        for entry in agentic_context.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            path = entry.get("path")
+            content = entry.get("content")
+            if not (
+                isinstance(path, str)
+                and path
+                and isinstance(content, str)
+                and content.strip()
+            ):
+                continue
+            if path == exclude_path or path in seen:
+                continue
+            seen.add(path)
+            out.append((path, content))
+    return out
+
+
+def _lookup_file_in_context(
+    agentic_context: dict[str, Any] | None, path: str
+) -> dict[str, Any] | None:
+    """Return the ``{"path": ..., "content": ...}`` record for ``path``
+    from the agentic context's reads/edits, or ``None`` if missing.
+
+    Used after a cross-file dispatch resolution to swap the primary
+    buggy file for the handler's file — the rubric and the rendered
+    ``## Starting code`` block must show the code the model will
+    edit, not the dispatcher wrapper the selector followed from.
+    """
+    if not agentic_context:
+        return None
+    for key in ("file_reads", "file_edits"):
+        for entry in agentic_context.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            p = entry.get("path")
+            c = entry.get("content")
+            if (
+                isinstance(p, str)
+                and p == path
+                and isinstance(c, str)
+                and c.strip()
+            ):
+                return {"path": p, "content": c}
+    return None
 
 
 def _count_selected_files(agentic_context: dict[str, Any] | None) -> int:
@@ -1245,6 +1325,8 @@ def generate_promptfoo_config(
         per_pair_output_mode: str | None = None
         per_pair_output_mode_reason: str | None = None
         per_pair_target_function: str | None = None
+        per_pair_target_selection: TargetSelection | None = None
+        per_pair_artifact_selection: ArtifactSelection | None = None
         per_pair_rubric_override: str | None = None
         per_pair_rubric_summary: dict[str, Any] | None = None
         buggy_file_info: dict[str, Any] | None = None
@@ -1257,42 +1339,83 @@ def generate_promptfoo_config(
             buggy_code = (
                 buggy_file_info["content"] if buggy_file_info else None
             )
+            buggy_path = (
+                buggy_file_info.get("path") if buggy_file_info else None
+            )
             selected_file_count = _count_selected_files(agentic_ctx)
-            target_func, detection_reason = detect_target_function(
-                original_prompt, buggy_code, artifact=artifact
+            # Gather every *other* file in the agentic context so the
+            # selector can perform cross-file handler resolution
+            # (e.g. a CLI entry-point module dispatches a command to
+            # a handler function defined in a sibling module).  The
+            # selector treats these as "secondary sources": we follow
+            # dispatch arrows from the primary buggy file into them,
+            # but we don't run dispatcher analysis on them.
+            secondary_sources = _collect_secondary_sources(
+                agentic_ctx, exclude_path=buggy_path
+            )
+            # Route through the new language-agnostic selector so we
+            # capture the full ``TargetSelection`` record (reason,
+            # confidence, dispatch kind, dispatcher flag, cross-file
+            # resolution path) alongside the chosen symbol.
+            selection_adapter = (
+                adapter_for_path(buggy_path) or default_adapter()
+            )
+            per_pair_target_selection = select_replay_target(
+                original_prompt,
+                buggy_code,
+                target_file=buggy_path,
+                artifact=artifact,
+                adapter=selection_adapter,
+                secondary_sources=secondary_sources,
+            )
+            # If the selector followed a dispatch arrow across files,
+            # swap the "primary" buggy file for the handler's file so
+            # the rubric and the ``## Starting code`` block both show
+            # the code the model will actually edit.
+            if (
+                per_pair_target_selection.cross_file_resolution
+                and per_pair_target_selection.target_file
+                and per_pair_target_selection.target_file != buggy_path
+            ):
+                swapped = _lookup_file_in_context(
+                    agentic_ctx, per_pair_target_selection.target_file
+                )
+                if swapped is not None:
+                    buggy_file_info = swapped
+                    buggy_code = swapped["content"]
+                    buggy_path = swapped["path"]
+            target_func = per_pair_target_selection.target_symbol
+            detection_reason = (
+                per_pair_target_selection.reason
+                if target_func is not None
+                else None
             )
             requested = (
                 fix_bug_output_mode
                 if artifact == ARTIFACT_FIX_BUG
                 else modify_code_output_mode
             )
-            per_pair_output_mode = resolve_output_mode(
-                requested,
+            # Hand artifact-shape selection to the dedicated policy
+            # module.  It knows about production-vs-test file
+            # classification, cross-file dispatch resolution, and the
+            # "tests never escalate artifact shape" rule — things the
+            # old ``resolve_output_mode`` helper was never designed
+            # for.  The returned ``ArtifactSelection`` carries every
+            # metadata field (semantic / production / test file
+            # lists, reason, confidence) we need to surface below.
+            per_pair_artifact_selection = select_replay_artifact(
+                requested=requested,
+                target_selection=per_pair_target_selection,
                 buggy_code=buggy_code,
-                target_func=target_func,
+                buggy_path=buggy_path,
+                agentic_context=agentic_ctx,
                 prompt=original_prompt,
-                selected_file_count=selected_file_count,
             )
-            per_pair_target_function = (
-                target_func if per_pair_output_mode == OUTPUT_MODE_FUNCTION_ONLY
-                else None
+            per_pair_output_mode = per_pair_artifact_selection.output_mode
+            per_pair_target_function = per_pair_artifact_selection.target_function
+            per_pair_output_mode_reason = (
+                per_pair_artifact_selection.output_mode_reason
             )
-            if requested == OUTPUT_MODE_AUTO:
-                if per_pair_output_mode == OUTPUT_MODE_FUNCTION_ONLY:
-                    per_pair_output_mode_reason = (
-                        f"auto:{detection_reason}"
-                        if detection_reason
-                        else "auto:function_only"
-                    )
-                else:
-                    per_pair_output_mode_reason = _explain_auto_diff_fallback(
-                        buggy_code=buggy_code,
-                        target_func=target_func,
-                        prompt=original_prompt,
-                        selected_file_count=selected_file_count,
-                    )
-            else:
-                per_pair_output_mode_reason = f"explicit:{requested}"
             if artifact == ARTIFACT_FIX_BUG:
                 per_pair_rubric_override, per_pair_rubric_summary = (
                     build_fix_bug_rubric(
@@ -1389,6 +1512,82 @@ def generate_promptfoo_config(
                 metadata["target_function"] = per_pair_target_function
             if per_pair_output_mode_reason is not None:
                 metadata["output_mode_reason"] = per_pair_output_mode_reason
+            # Surface the raw target-selection decision so readers of
+            # the generated YAML can distinguish *why* a given target
+            # was chosen (and, by extension, why not the dispatcher).
+            # These fields are optional — a pair without a resolved
+            # target won't carry a ``target_selection_reason`` line.
+            if (
+                per_pair_target_selection is not None
+                and per_pair_target_selection.target_symbol is not None
+            ):
+                metadata["target_selection_reason"] = (
+                    per_pair_target_selection.reason
+                )
+                metadata["target_selection_confidence"] = (
+                    per_pair_target_selection.confidence
+                )
+                if per_pair_target_selection.dispatch_kind:
+                    metadata["target_dispatch_kind"] = (
+                        per_pair_target_selection.dispatch_kind
+                    )
+                if per_pair_target_selection.is_dispatcher_target:
+                    metadata["target_is_dispatcher"] = True
+                # Cross-file dispatch resolution: expose the arrow the
+                # selector followed so a reviewer can verify the
+                # handler was chosen on structural evidence and not
+                # via naming coincidence.
+                if per_pair_target_selection.dispatcher_symbol:
+                    metadata["dispatcher_function"] = (
+                        per_pair_target_selection.dispatcher_symbol
+                    )
+                # ``resolved_handler_function`` + ``cross_file_resolution``
+                # are surfaced only when we actually followed a
+                # dispatch arrow — the reason label alone no longer
+                # distinguishes same-file vs cross-file so we key
+                # off the dedicated flag.
+                if per_pair_target_selection.cross_file_resolution:
+                    metadata["resolved_handler_function"] = (
+                        per_pair_target_selection.target_symbol
+                    )
+                    metadata["cross_file_resolution"] = True
+                if per_pair_target_selection.resolution_path:
+                    metadata["resolution_path"] = (
+                        per_pair_target_selection.resolution_path
+                    )
+            # Surface the artifact-selection decision so a reviewer
+            # can tell why a task became ``function_only`` vs
+            # ``unified_diff`` — in particular, which files counted
+            # as semantic targets vs test context.  Emitted even when
+            # the output mode was pinned explicitly so "explicit"
+            # decisions are also auditable.
+            if per_pair_artifact_selection is not None:
+                metadata["artifact_selection_reason"] = (
+                    per_pair_artifact_selection.reason
+                )
+                metadata["artifact_selection_confidence"] = (
+                    per_pair_artifact_selection.confidence
+                )
+                if per_pair_artifact_selection.semantic_target_files:
+                    metadata["semantic_target_files"] = list(
+                        per_pair_artifact_selection.semantic_target_files
+                    )
+                if per_pair_artifact_selection.production_target_files:
+                    metadata["production_target_files"] = list(
+                        per_pair_artifact_selection.production_target_files
+                    )
+                if per_pair_artifact_selection.related_context_files:
+                    metadata["related_context_files"] = list(
+                        per_pair_artifact_selection.related_context_files
+                    )
+                if per_pair_artifact_selection.test_context_files:
+                    metadata["test_context_files"] = list(
+                        per_pair_artifact_selection.test_context_files
+                    )
+                if per_pair_artifact_selection.verification_context_files:
+                    metadata["verification_context_files"] = list(
+                        per_pair_artifact_selection.verification_context_files
+                    )
         if judge_provider_id is not None:
             metadata["judge_provider"] = judge_provider_id
         if per_pair_rubric_summary is not None:
@@ -1407,6 +1606,27 @@ def generate_promptfoo_config(
                 metadata["rubric_refined"] = bool(
                     per_pair_rubric_summary["rubric_refined"]
                 )
+            # modify_code schema anchoring: surface the observable
+            # schema facts the rubric used so a human reading the
+            # YAML can see which keys / loop shape the eval anchors
+            # on (and debug cases where the extractor produced no
+            # hints).
+            for key in (
+                "schema_anchor_has_hints",
+                "schema_anchor_has_strong_schema",
+                "schema_anchor_subscript_keys",
+                "schema_anchor_loop_variable",
+                "schema_anchor_iterable_variable",
+                "schema_anchor_source_functions",
+                "schema_fail_conditions",
+                "regression_intent_detected",
+                "regression_intent_category",
+                "regression_intent_trigger_reason",
+                "regression_intent_matched_phrase",
+                "regression_intent_preserved_subject",
+            ):
+                if key in per_pair_rubric_summary:
+                    metadata[key] = per_pair_rubric_summary[key]
         entry: dict[str, Any] = {
             "vars": {"prompt": prompt_text},
             "metadata": metadata,

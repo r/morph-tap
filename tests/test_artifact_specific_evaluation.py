@@ -198,25 +198,28 @@ class TestArtifactRubricRegistry:
         # output:" section as a failure mode, not require it.
         assert "`Expected output:` section" in r
         assert "FAIL" in r
-        # Canonical pocket-tasks target must be named so the judge
-        # has something concrete to check against.
-        assert "list_tasks" in r or "`list`" in r
+        # The rubric must tell the judge to anchor on whatever
+        # function / region the task describes — no hardcoded
+        # symbol or command name.
+        assert "function or region the task" in r
         assert "localized" in r.lower()
-        # Explicitly forbid the CLI-transcript leak the original
-        # agent turn demonstrated.
-        assert "CLI transcript" in r
+        # Explicitly forbid the execution-transcript leak the
+        # original agent turn demonstrated.
+        assert "execution transcript" in r or "CLI transcript" in r
 
     def test_modify_code_rubric_requires_localized_diff(self):
         r = _MODIFY_CODE_RUBRIC
         assert "unified diff" in r
         assert "localized" in r.lower() or "target" in r.lower()
-        # Names `list_tasks` concretely so the judge knows what the
-        # right target is for the canonical pocket-tasks case.
-        assert "list_tasks" in r
+        # Defers to the task description for the target function /
+        # region instead of naming a specific symbol — the rubric
+        # must work for any codebase, not just the pocket-tasks
+        # fixture this project was bootstrapped from.
+        assert "the function, region, or entity the prompt's task names" in r
         # Three hard FAIL conditions and three PASS criteria.
         assert "not a patch/diff" in r
         assert "unrelated code" in r
-        assert "print nothing" in r or "silence the output" in r
+        assert "the task describes" in r
         # The rubric MUST NOT reject diffs for being wrapped in prose
         # or for having slightly different paths / line numbers —
         # those were the false negatives on the real Qwen benchmark.
@@ -983,11 +986,14 @@ class TestRubricsRejectNonCompliantFormats:
         assert "missing" in r.lower()
         # Syntactic-validity gate.
         assert "syntactically valid" in r.lower()
-        # Persistence gate (the pocket-tasks JSON requirement).
-        assert "JSON" in r
-        # Command-coverage gate: add / list / done must be named in
-        # the rubric so the judge checks for them.
-        assert "`add`" in r and "`list`" in r and "`done`" in r
+        # Persistence gate — must be generic (the rubric describes
+        # the pattern, not a hardcoded storage mechanism).
+        assert "persistence" in r.lower()
+        # Entity-coverage gate: the rubric must tell the judge to
+        # check for every command/function/class the TASK names,
+        # rather than hardcoding specific names here.
+        assert "every command, subcommand, function, class" in r
+        assert "explicitly names" in r
 
     def test_fix_bug_rubric_rejects_non_diff_and_bug_still_present(self):
         """The updated FIX_BUG rubric rejects ONLY three things: the
@@ -1032,12 +1038,13 @@ class TestRubricsRejectNonCompliantFormats:
         # Prose FAIL condition.
         assert "Prose-only responses" in r
         assert "mixes explanation" in r.lower()
-        # Second-section / CLI-transcript FAIL condition — the whole
-        # point of the refactor.
+        # Second-section / execution-transcript FAIL condition — the
+        # whole point of the refactor.
         assert "`Expected output:` section" in r
-        assert "CLI transcript" in r
-        # Target-region gate (list_tasks / `list`).
-        assert "list_tasks" in r or "`list`" in r
+        assert "execution transcript" in r or "CLI transcript" in r
+        # Target-region gate — must defer to the task description,
+        # no hardcoded symbol / command.
+        assert "function or region the task" in r
         # Localized / minimal gate.
         assert "localized" in r.lower()
 
@@ -1174,9 +1181,11 @@ class TestCorrectMinimalDiffsPassNewRubrics:
         assert _diff_silences_print(resp)
         # And the rubric must enumerate every PASS criterion this
         # response satisfies, so the judge has something concrete
-        # to anchor on.
-        assert "list_tasks" in r
-        assert "print nothing" in r or "silence the output" in r
+        # to anchor on.  The rubric defers target-naming to the
+        # prompt's task description rather than hardcoding a symbol
+        # — that generic anchor is what must appear here.
+        assert "function, region, or entity the prompt's task names" in r
+        assert "the task describes" in r
         assert "localized" in r.lower()
         assert "unified diff" in r
 
@@ -1206,10 +1215,12 @@ class TestCorrectMinimalDiffsPassNewRubrics:
         assert _diff_touches_list_tasks(resp)
         assert _diff_removes_early_return(resp)
         # The rubric must enumerate every PASS criterion this
-        # response satisfies.
-        assert "list_tasks" in r
+        # response satisfies.  It defers target / behaviour naming
+        # to the prompt's task description rather than hardcoding
+        # a specific symbol or bug shape.
+        assert "the bug the task describes" in r
         assert "early `return`" in r or "early-`return`" in r
-        assert "restores" in r.lower() or "print the tasks" in r.lower()
+        assert "restores the intended behaviour" in r
         assert "localized" in r.lower()
         assert "unified diff" in r
 
@@ -1241,10 +1252,15 @@ class TestCorrectMinimalDiffsPassNewRubrics:
             assert "Exact line numbers" in r, name
             assert "Exact path string match" in r, name
             assert "Identical" in r and "shape" in r, name
-            # CLI execution / transcript / expected-output must be in
+            # Execution / transcript / expected-output must be in
             # the non-required list (not in the FAIL list — accepting
             # responses that happen to include them is fine).
-            assert "CLI execution" in r or "CLI transcript" in r, name
+            assert (
+                "execution trace" in r
+                or "execution transcript" in r
+                or "CLI execution" in r
+                or "CLI transcript" in r
+            ), name
 
     def test_rubrics_reject_only_the_user_approved_fail_conditions(self):
         """The user-facing contract says reject ONLY if: not a diff,
@@ -1310,7 +1326,10 @@ class TestNonDiffResponseStillFails:
         assert not _diff_touches_list_tasks(resp)
         for r in (_MODIFY_CODE_RUBRIC, _FIX_BUG_RUBRIC):
             assert "unrelated code" in r
-            assert "`list_tasks`" in r
+            # The rubric defers target-naming to the prompt's task —
+            # the judge uses the task description as the anchor
+            # instead of a hardcoded symbol.
+            assert "the region the task" in r
 
 
 # ---------------------------------------------------------------------------
@@ -1442,8 +1461,17 @@ class TestDynamicModifyCodeRubricFunctionOnlyMode:
         assert "VALID / may remain" in rubric
         assert "INVALID / must change" in rubric
         assert "PASS" in rubric
-        # Framed around the requested modification, not a bug fix.
-        assert "intended change" in rubric.lower() or "requested" in rubric.lower()
+        # The POCKET_TASKS_INTRODUCE_BUG prompt is an intentional
+        # regression ("prints nothing even when tasks exist").  With
+        # regression-intent reframing active, the rubric must grade
+        # the behavioral end-state — zero per-item output in the
+        # non-empty branch — rather than the sabotage phrasing.
+        low = rubric.lower()
+        assert "zero per-item output" in low
+        assert "empty-case branch" in low
+        # And it must NOT rely on the trace's "introduce a bug"
+        # wording as the operative grading criterion.
+        assert "introduce a bug" not in low
 
     def test_function_only_contract_names_the_target_function(self):
         prompt = self._modify_test()["vars"]["prompt"]

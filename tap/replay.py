@@ -306,7 +306,7 @@ DEFAULT_MAX_CONTEXT_CHARS = 32_000
 # The per-file budget for INCLUDED (already-selected relevant) files.
 # Must be large enough to render realistic source files contiguously.
 # The old 4KB budget truncated ~200+ line files; the previous 1KB
-# budget truncated pocket-tasks __main__.py (~1.8 KB) mid-function,
+# budget truncated realistic entry-point modules (~1.8 KB) mid-function,
 # hiding the decisive buggy line.  16KB comfortably fits files up to
 # ~400 lines in full while still bounding pathological large files.
 DEFAULT_MAX_FILE_CONTENT_CHARS = 16_000
@@ -763,6 +763,60 @@ _NO_NARRATION_CLAUSE = (
 )
 
 
+def _find_target_function_file(
+    agentic_context: dict[str, Any] | None,
+    target_function: str,
+) -> str | None:
+    """Return the single path in ``agentic_context`` whose source
+    defines ``target_function``, or ``None`` if nothing matches.
+
+    Production files are preferred over test files so that a
+    reliably-resolved target defined in the production module wins
+    even when the agent happened to read ``tests/test_foo.py``
+    first.  This is the same preference policy
+    :func:`tap.rubric_builders.detect_primary_buggy_file` applies,
+    and it keeps the function-only contract from naming a test
+    module as the "target function file" on the rare occasion a
+    test helper happens to share the target's name.
+
+    Falls back to AST extraction via
+    :func:`tap.rubric_builders.extract_function_source` — the same
+    helper the function-only rendering already uses — so a file's
+    treatment here is consistent with how the starting-code
+    section selects it.
+    """
+    if not agentic_context or not target_function:
+        return None
+    from tap.rubric_builders import extract_function_source
+    from tap.artifact_selection import is_test_file
+
+    candidates: list[tuple[str, bool]] = []
+    seen: set[str] = set()
+    for key in ("file_reads", "file_edits"):
+        for entry in agentic_context.get(key) or []:
+            if not isinstance(entry, dict):
+                continue
+            path = entry.get("path")
+            content = entry.get("content")
+            if (
+                not isinstance(path, str)
+                or not path
+                or path in seen
+                or not isinstance(content, str)
+            ):
+                continue
+            seen.add(path)
+            if extract_function_source(content, target_function) is not None:
+                candidates.append((path, is_test_file(path)))
+
+    for path, is_test in candidates:
+        if not is_test:
+            return path
+    if candidates:
+        return candidates[0][0]
+    return None
+
+
 def _function_only_contract(
     artifact: str,
     target_function: str | None,
@@ -1014,17 +1068,65 @@ def _format_text_only_prompt(
             if resolved_target_function is not None:
                 break
 
+    # For function_only prompts, narrow the contract's file list to
+    # the SINGLE file that actually defines the target function.
+    # Otherwise the "The function lives in:" line lists every file
+    # that happened to be in the agentic context — test files,
+    # dispatcher files, sibling modules — which falsely implies the
+    # function spans multiple files.  Tests and dispatchers still
+    # ride along in the rendered ``## Starting code`` section below
+    # (and in the per-turn metadata) so the rubric can reference
+    # them; they just don't leak into the contract's file line.
+    contract_paths = selected_paths
+    if (
+        output_mode == "function_only"
+        and resolved_target_function is not None
+        and resolved_artifact in {ARTIFACT_FIX_BUG, ARTIFACT_MODIFY_CODE}
+    ):
+        target_file = _find_target_function_file(
+            agentic_context, resolved_target_function
+        )
+        if target_file is not None:
+            contract_paths = [target_file]
+
     contract_body = _output_contract_for_artifact(
         resolved_artifact,
-        selected_paths,
+        contract_paths,
         output_mode=output_mode,
         target_function=resolved_target_function,
     )
 
     sections: list[str] = [
         f"## Required output format\n\n{contract_body}",
-        f"## Original user request\n\n{prompt_text}",
     ]
+
+    # Intentional-regression reframing: traces like "Introduce a bug
+    # in the `<command>` so that it prints nothing even when records
+    # exist" are the hardest cases for same-model replay — the model
+    # routinely hedges or partially complies with sabotage framing.
+    # For these, insert a deterministic ``## Required transformation``
+    # block BEFORE the original request so the model sees the
+    # end-state framing first.  The original request is still emitted
+    # verbatim below as ``## Original user request`` for provenance.
+    regression_intent = None
+    if (
+        resolved_artifact == ARTIFACT_MODIFY_CODE
+        and resolved_target_function
+    ):
+        from tap.intentional_regression import (
+            detect_intentional_regression,
+            format_required_transformation_block,
+        )
+        regression_intent = detect_intentional_regression(prompt_text)
+        if regression_intent is not None:
+            sections.append(
+                format_required_transformation_block(
+                    target_function=resolved_target_function,
+                    intent=regression_intent,
+                )
+            )
+
+    sections.append(f"## Original user request\n\n{prompt_text}")
     budget = max_context_chars
 
     narrow_to_function = (
@@ -1032,6 +1134,39 @@ def _format_text_only_prompt(
         and resolved_target_function is not None
         and resolved_artifact in {ARTIFACT_FIX_BUG, ARTIFACT_MODIFY_CODE}
     )
+
+    # modify_code-only: inject a constraints section (schema anchor +
+    # allowed/disallowed changes + required transformation framing)
+    # between the user request and the starting code.  Prevents schema
+    # drift like ``t.completed`` when the function actually uses
+    # ``t["done"]``.  fix_bug and create_code are intentionally skipped
+    # so their stable eval behavior is preserved.
+    if resolved_artifact == ARTIFACT_MODIFY_CODE and resolved_target_function:
+        from tap.schema_anchor import (
+            extract_schema_hints,
+            format_modify_code_constraints_section,
+        )
+        target_source: str | None = None
+        for section_name in ("file_reads", "file_edits"):
+            for entry in agentic_context.get(section_name) or []:
+                if not isinstance(entry, dict):
+                    continue
+                content = entry.get("content")
+                if not isinstance(content, str):
+                    continue
+                if f"def {resolved_target_function}" in content:
+                    target_source = content
+                    break
+            if target_source is not None:
+                break
+        hints = extract_schema_hints(
+            target_source or "", resolved_target_function
+        )
+        constraints = format_modify_code_constraints_section(
+            target_function=resolved_target_function,
+            hints=hints,
+        )
+        sections.append(constraints)
 
     if file_reads:
         header = (

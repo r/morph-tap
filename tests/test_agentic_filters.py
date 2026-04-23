@@ -64,6 +64,14 @@ class TestNoisePathFilter:
         assert not _is_noise_path("pocket_tasks/__main__.py")
         assert not _is_noise_path("tests/test_thing.py")
 
+    def test_morph_instrumentation_excluded(self):
+        assert _is_noise_path(
+            "/proj/.morph/hooks/logs/opencode-plugin.log"
+        )
+        assert _is_noise_path("/proj/.morph/traces/abc.json")
+        assert _is_noise_path("/proj/.morph/runs/xyz.json")
+        assert _is_noise_path("/proj/.morph/rubric_cache/h.txt")
+
     def test_empty_path_excluded(self):
         assert _is_noise_path("")
         assert _is_noise_path("   ")
@@ -287,6 +295,88 @@ def _noisy_trace() -> dict:
              "payload": {"text": "Fixed the bug: removed the early `return`."}},
         ],
     }
+
+
+def _morph_hook_log_trace() -> dict:
+    """Trace mimicking the real pocket-tasks recording where the OpenCode
+    hook plugin tails its own log file and emits ``file_edit`` events whose
+    only content field is the path itself.  The bug was that these leaked
+    into replay prompts as ``Starting code (from recorded edit region)`` —
+    with the log path rendered verbatim as the "source code".
+
+    There is ALSO a genuine source-code edit to ensure the real file wins.
+    """
+    return {
+        "events": [
+            {"seq": 0, "kind": "user", "ts": "2026-04-22T19:02:42Z",
+             "payload": {"text": "Fix the bug in the `list` command."}},
+            # The OpenCode hook plugin's self-log — recorded as file_edit
+            # with only ``text`` = path; no oldString/newString, no real
+            # content.  Appears many times in the real trace.
+            *[
+                {"seq": i, "kind": "file_edit", "payload": {
+                    "path": "/proj/.morph/hooks/logs/opencode-plugin.log",
+                    "text": "/proj/.morph/hooks/logs/opencode-plugin.log",
+                }}
+                for i in range(1, 6)
+            ],
+            {"seq": 6, "kind": "file_edit", "payload": {
+                "path": "/proj/pocket_tasks/__main__.py",
+                "input": (
+                    '{"filePath":"/proj/pocket_tasks/__main__.py",'
+                    '"oldString":"def list_tasks(args):\\n    for t in tasks:\\n        print(t)",'
+                    '"newString":"def list_tasks(args):\\n    return\\n    for t in tasks:\\n        print(t)"}'
+                ),
+            }},
+            {"seq": 7, "kind": "assistant",
+             "payload": {"text": "Introduced the early return."}},
+        ],
+    }
+
+
+class TestMorphHookLogTrace:
+
+    def test_morph_log_path_never_reaches_agentic_context(self):
+        ctx = _extract_agentic_context_from_events(
+            _morph_hook_log_trace()["events"],
+            turn_start=0, prev_turn_start=None,
+        )
+        paths = [fr["path"] for fr in ctx.get("file_reads", [])]
+        paths += [fe["path"] for fe in ctx.get("file_edits", [])]
+        for p in paths:
+            assert ".morph/" not in p, f"morph path leaked: {p}"
+        assert "/proj/pocket_tasks/__main__.py" in paths
+
+    def test_self_referential_edit_content_never_rendered(self):
+        """Even if a path is NOT in the noise list, a file_edit whose only
+        content field is the path itself must not be registered — otherwise
+        the path string appears verbatim as 'starting code' in the replay
+        prompt."""
+        events = [
+            {"seq": 0, "kind": "user",
+             "payload": {"text": "Fix the list command."}},
+            {"seq": 1, "kind": "file_edit", "payload": {
+                "path": "/proj/src/app.log",
+                "text": "/proj/src/app.log",
+            }},
+            {"seq": 2, "kind": "assistant", "payload": {"text": "done"}},
+        ]
+        ctx = _extract_agentic_context_from_events(
+            events, turn_start=0, prev_turn_start=None,
+        )
+        edit_paths = [fe["path"] for fe in ctx.get("file_edits", [])]
+        assert "/proj/src/app.log" not in edit_paths
+
+    def test_prompt_omits_morph_hook_log(self):
+        pairs = extract_pairs(
+            _morph_hook_log_trace(), "h", replay_mode="agentic"
+        )
+        assert len(pairs) == 1
+        rendered = format_agentic_prompt(
+            pairs[0]["prompt"], pairs[0]["agentic_context"],
+        )
+        assert ".morph/hooks/logs/opencode-plugin.log" not in rendered
+        assert "pocket_tasks/__main__.py" in rendered
 
 
 class TestNoisyTraceEndToEnd:
